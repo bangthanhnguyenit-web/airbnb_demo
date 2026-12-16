@@ -24,7 +24,7 @@ import type { LocationItem } from '../../types/location';
 import type { RoomItem, RoomPayload } from '../../types/room';
 import { AMENITIES_META } from '../../utils/amenities';
 import { formatPrice, getErrorMessage } from '../../utils/format';
-import { storage } from '../../utils/storage';
+import { HOST_CONTENT_CHANGED_EVENT, storage } from '../../utils/storage';
 import { matchesVietnameseKeyword } from '../../utils/vietnamese';
 
 const PAGE_SIZE = 10;
@@ -108,6 +108,19 @@ export function AdminRoomsPage() {
 
   useEffect(() => {
     void loadRooms();
+
+    const handleRoomSync = () => {
+      void loadRooms();
+    };
+
+    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, handleRoomSync);
+    window.addEventListener('storage', handleRoomSync);
+    window.addEventListener('focus', handleRoomSync);
+    return () => {
+      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, handleRoomSync);
+      window.removeEventListener('storage', handleRoomSync);
+      window.removeEventListener('focus', handleRoomSync);
+    };
   }, [loadRooms]);
 
   useEffect(() => {

@@ -28,7 +28,7 @@ import type { HostPost } from '../types/activity';
 import type { LocationItem } from '../types/location';
 import type { RoomItem } from '../types/room';
 import { formatDateDisplay, formatLocationSubtitle } from '../utils/format';
-import { storage } from '../utils/storage';
+import { HOST_CONTENT_CHANGED_EVENT, storage } from '../utils/storage';
 
 interface CategoryFilter {
   id: string;
@@ -121,10 +121,8 @@ export function HomePage() {
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activePost, setActivePost] = useState<HostPost | null>(null);
-
-  const hostPosts = useMemo(
-    () => storage.getHostPosts().filter((p) => p.status === 'published'),
-    [],
+  const [hostPosts, setHostPosts] = useState<HostPost[]>(() =>
+    storage.getHostPosts().filter((p) => p.status === 'published'),
   );
 
   const locationRowRef = useRef<HTMLDivElement>(null);
@@ -132,9 +130,9 @@ export function HomePage() {
   useEffect(() => {
     let active = true;
 
-    const loadHomeData = async () => {
+    const loadHomeData = async (showLoading = true) => {
       try {
-        setLoading(true);
+        if (showLoading) setLoading(true);
         const [locList, roomList] = await Promise.all([
           locationApi.getAll(),
           roomApi.getAll(),
@@ -147,13 +145,24 @@ export function HomePage() {
         setLocations([]);
         setRooms([]);
       } finally {
-        if (active) setLoading(false);
+        if (active && showLoading) setLoading(false);
       }
     };
 
-    void loadHomeData();
+    const syncHostContent = () => {
+      setHostPosts(storage.getHostPosts().filter((p) => p.status === 'published'));
+      void loadHomeData(false);
+    };
+
+    void loadHomeData(true);
+    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, syncHostContent);
+    window.addEventListener('storage', syncHostContent);
+    window.addEventListener('focus', syncHostContent);
     return () => {
       active = false;
+      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, syncHostContent);
+      window.removeEventListener('storage', syncHostContent);
+      window.removeEventListener('focus', syncHostContent);
     };
   }, []);
 

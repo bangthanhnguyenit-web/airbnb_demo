@@ -14,12 +14,16 @@ import type { RoomItem } from '../types/room';
 import type { User } from '../types/user';
 
 export const HOST_PROFILES_CHANGED_EVENT = 'airbnb:host-profiles-changed';
+export const HOST_CONTENT_CHANGED_EVENT = 'airbnb:host-content-changed';
 
-const notifyHostProfilesChanged = (): void => {
+const emitWindowEvent = (eventName: string): void => {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(HOST_PROFILES_CHANGED_EVENT));
+    window.dispatchEvent(new CustomEvent(eventName));
   }
 };
+
+const notifyHostProfilesChanged = (): void => emitWindowEvent(HOST_PROFILES_CHANGED_EVENT);
+const notifyHostContentChanged = (): void => emitWindowEvent(HOST_CONTENT_CHANGED_EVENT);
 
 const safeParseJson = <T>(raw: string | null, fallback: T): T => {
   if (!raw) return fallback;
@@ -172,6 +176,7 @@ export const storage = {
       all.unshift(post);
     }
     localStorage.setItem(STORAGE_KEYS.HOST_POSTS, JSON.stringify(all));
+    notifyHostContentChanged();
   },
   deleteHostPost(postId: string): void {
     const all = safeParseJson<HostPost[]>(localStorage.getItem(STORAGE_KEYS.HOST_POSTS), []);
@@ -179,6 +184,7 @@ export const storage = {
       STORAGE_KEYS.HOST_POSTS,
       JSON.stringify(all.filter((p) => p.id !== postId)),
     );
+    notifyHostContentChanged();
   },
   getHostActivities(): ActivityItem[] {
     return safeParseJson<ActivityItem[]>(
@@ -198,6 +204,7 @@ export const storage = {
       all.unshift(activity);
     }
     localStorage.setItem(STORAGE_KEYS.HOST_ACTIVITIES, JSON.stringify(all));
+    notifyHostContentChanged();
   },
   deleteHostActivity(activityId: string): void {
     const all = safeParseJson<ActivityItem[]>(
@@ -208,6 +215,7 @@ export const storage = {
       STORAGE_KEYS.HOST_ACTIVITIES,
       JSON.stringify(all.filter((item) => item.id !== activityId)),
     );
+    notifyHostContentChanged();
   },
   getLocalHostRooms(): RoomItem[] {
     return safeParseJson<RoomItem[]>(
@@ -227,6 +235,7 @@ export const storage = {
       all.unshift(room);
     }
     localStorage.setItem(STORAGE_KEYS.HOST_LOCAL_ROOMS, JSON.stringify(all));
+    notifyHostContentChanged();
   },
   deleteLocalHostRoom(roomId: number): void {
     const all = safeParseJson<RoomItem[]>(
@@ -237,6 +246,7 @@ export const storage = {
       STORAGE_KEYS.HOST_LOCAL_ROOMS,
       JSON.stringify(all.filter((r) => r.id !== roomId)),
     );
+    notifyHostContentChanged();
   },
   getAllRoomOwners(): Record<number, RoomOwnerInfo> {
     return safeParseJson<Record<number, RoomOwnerInfo>>(
@@ -248,6 +258,7 @@ export const storage = {
     const all = this.getAllRoomOwners();
     all[info.roomId] = info;
     localStorage.setItem(STORAGE_KEYS.ROOM_OWNERS, JSON.stringify(all));
+    notifyHostContentChanged();
   },
   getRoomOwner(roomId: number): RoomOwnerInfo {
     const owners = this.getAllRoomOwners();
@@ -288,6 +299,7 @@ export const storage = {
       isNowHidden = true;
     }
     localStorage.setItem(STORAGE_KEYS.HIDDEN_ROOM_IDS, JSON.stringify(Array.from(hidden)));
+    notifyHostContentChanged();
     return isNowHidden;
   },
   getActivityBookings(userId?: number): ActivityBooking[] {

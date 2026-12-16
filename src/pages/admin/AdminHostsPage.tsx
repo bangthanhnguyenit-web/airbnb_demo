@@ -41,7 +41,11 @@ import {
   syncHostRoleToServer,
   syncHostRoleToServerById,
 } from '../../utils/hostSync';
-import { HOST_PROFILES_CHANGED_EVENT, storage } from '../../utils/storage';
+import {
+  HOST_CONTENT_CHANGED_EVENT,
+  HOST_PROFILES_CHANGED_EVENT,
+  storage,
+} from '../../utils/storage';
 import { matchesVietnameseKeyword } from '../../utils/vietnamese';
 import { sanitizeBankAccountInput, VIETQR_BANK_OPTIONS } from '../../utils/vietqr';
 
@@ -128,10 +132,12 @@ export function AdminHostsPage() {
       void syncFromServer(true);
     };
     window.addEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
+    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, refreshAll);
     window.addEventListener('storage', refreshAll);
     window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
+      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, refreshAll);
       window.removeEventListener('storage', refreshAll);
       window.removeEventListener('focus', handleFocus);
     };

@@ -1,4 +1,4 @@
-import type { FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   MapPin,
@@ -18,6 +18,13 @@ import {
   ROOM_HIGHLIGHT_TAGS,
   SAMPLE_ROOM_IMAGES,
 } from '../../constants/hostOnboarding';
+import {
+  COUNTRY_OPTIONS,
+  getDefaultPostalCode,
+  getDistrictOptions,
+  getProvinceOptions,
+  getWardOptions,
+} from '../../constants/vietnamLocations';
 import type {
   BookingMode,
   HostProfile,
@@ -88,6 +95,85 @@ interface HostOnboardingWizardProps {
 }
 
 const TOTAL_STEPS = 8;
+const CUSTOM_SELECT_VALUE = '__CUSTOM__';
+
+interface SelectWithCustomOptionProps {
+  label: string;
+  value: string;
+  options: string[];
+  placeholder?: string;
+  emptyOptionLabel?: string;
+  onChange: (nextValue: string) => void;
+}
+
+function SelectWithCustomOption({
+  label,
+  value,
+  options,
+  placeholder,
+  emptyOptionLabel = '-- Chọn --',
+  onChange,
+}: SelectWithCustomOptionProps) {
+  const [customMode, setCustomMode] = useState(false);
+
+  const normalizedOptions = useMemo(() => {
+    const trimmed = value.trim();
+    if (trimmed && !options.includes(trimmed)) {
+      return [trimmed, ...options];
+    }
+    return options;
+  }, [options, value]);
+
+  if (customMode) {
+    return (
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label className="block text-xs font-semibold text-neutral-700">{label}</label>
+          <button
+            type="button"
+            onClick={() => setCustomMode(false)}
+            className="text-[11px] font-semibold text-[#FF385C] hover:underline"
+          >
+            Chọn từ danh sách
+          </button>
+        </div>
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <label className="mb-1 block text-xs font-semibold text-neutral-700">{label}</label>
+      <select
+        value={value}
+        onChange={(e) => {
+          const picked = e.target.value;
+          if (picked === CUSTOM_SELECT_VALUE) {
+            setCustomMode(true);
+            return;
+          }
+          onChange(picked);
+        }}
+        className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
+      >
+        <option value="">{emptyOptionLabel}</option>
+        {normalizedOptions.map((item) => (
+          <option key={item} value={item}>
+            {item}
+          </option>
+        ))}
+        <option value={CUSTOM_SELECT_VALUE}>Khác (tự nhập tay)...</option>
+      </select>
+    </div>
+  );
+}
 
 /** Multi-step Airbnb-style full-page Host onboarding wizard covering KYC, property type, address verification, basics, amenities, and pricing. */
 export function HostOnboardingWizard({
@@ -101,6 +187,23 @@ export function HostOnboardingWizard({
   onSubmit,
 }: HostOnboardingWizardProps) {
   const { step, hostForm, addressForm, createFirstRoom, roomForm } = draft;
+
+  const isVietnamAddress = !addressForm.country || addressForm.country === 'Việt Nam';
+  const provinceOptions = useMemo(
+    () => (isVietnamAddress ? getProvinceOptions(locations, addressForm.city) : []),
+    [isVietnamAddress, locations, addressForm.city],
+  );
+  const districtOptions = useMemo(
+    () =>
+      isVietnamAddress
+        ? getDistrictOptions(addressForm.city, locations, addressForm.district)
+        : [],
+    [isVietnamAddress, addressForm.city, locations, addressForm.district],
+  );
+  const wardOptions = useMemo(
+    () => (isVietnamAddress ? getWardOptions(addressForm.city, addressForm.district, addressForm.ward) : []),
+    [isVietnamAddress, addressForm.city, addressForm.district, addressForm.ward],
+  );
 
   const fullAddress = formatFullAddress(addressForm);
   const selectedLocation = locations.find((l) => l.id === roomForm.maViTri);
@@ -459,19 +562,27 @@ export function HostOnboardingWizard({
                     onChange={(e) => {
                       const locId = Number(e.target.value);
                       const loc = locations.find((item) => item.id === locId);
-                      onChangeDraft((p) => ({
-                        ...p,
-                        hostForm: {
-                          ...p.hostForm,
-                          city: loc?.tinhThanh || p.hostForm.city,
-                        },
-                        addressForm: {
-                          ...p.addressForm,
-                          city: loc?.tinhThanh || p.addressForm.city,
-                          district: loc?.tenViTri || p.addressForm.district,
-                        },
-                        roomForm: { ...p.roomForm, maViTri: locId },
-                      }));
+                      onChangeDraft((p) => {
+                        const nextCity = loc?.tinhThanh || p.addressForm.city;
+                        const nextDistrict = loc?.tenViTri || p.addressForm.district;
+                        const nextWards = getWardOptions(nextCity, nextDistrict);
+                        return {
+                          ...p,
+                          hostForm: {
+                            ...p.hostForm,
+                            city: nextCity,
+                          },
+                          addressForm: {
+                            ...p.addressForm,
+                            country: 'Việt Nam',
+                            city: nextCity,
+                            district: nextDistrict,
+                            ward: nextWards[0] || '',
+                            postalCode: getDefaultPostalCode(nextCity) || p.addressForm.postalCode,
+                          },
+                          roomForm: { ...p.roomForm, maViTri: locId },
+                        };
+                      });
                     }}
                     className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
                   >
@@ -483,22 +594,19 @@ export function HostOnboardingWizard({
                   </select>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Quốc gia / Khu vực
-                  </label>
-                  <input
-                    type="text"
-                    value={addressForm.country}
-                    onChange={(e) =>
-                      onChangeDraft((p) => ({
-                        ...p,
-                        addressForm: { ...p.addressForm, country: e.target.value },
-                      }))
-                    }
-                    className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
-                  />
-                </div>
+                <SelectWithCustomOption
+                  label="Quốc gia / Khu vực"
+                  value={addressForm.country}
+                  options={COUNTRY_OPTIONS}
+                  placeholder="Việt Nam"
+                  emptyOptionLabel="-- Chọn quốc gia --"
+                  onChange={(nextCountry) =>
+                    onChangeDraft((p) => ({
+                      ...p,
+                      addressForm: { ...p.addressForm, country: nextCountry },
+                    }))
+                  }
+                />
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
@@ -518,60 +626,66 @@ export function HostOnboardingWizard({
                   />
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Phường / Xã
-                  </label>
-                  <input
-                    type="text"
-                    value={addressForm.ward}
-                    onChange={(e) =>
-                      onChangeDraft((p) => ({
-                        ...p,
-                        addressForm: { ...p.addressForm, ward: e.target.value },
-                      }))
-                    }
-                    placeholder="Phường Bình Hưng Hòa"
-                    className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
-                  />
-                </div>
+                <SelectWithCustomOption
+                  label="Phường / Xã"
+                  value={addressForm.ward}
+                  options={wardOptions}
+                  placeholder="Phường Bình Hưng Hòa"
+                  emptyOptionLabel="-- Chọn Phường / Xã --"
+                  onChange={(nextWard) =>
+                    onChangeDraft((p) => ({
+                      ...p,
+                      addressForm: { ...p.addressForm, ward: nextWard },
+                    }))
+                  }
+                />
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Quận / Huyện
-                  </label>
-                  <input
-                    type="text"
-                    value={addressForm.district}
-                    onChange={(e) =>
-                      onChangeDraft((p) => ({
+                <SelectWithCustomOption
+                  label="Quận / Huyện"
+                  value={addressForm.district}
+                  options={districtOptions}
+                  placeholder="Quận Bình Tân"
+                  emptyOptionLabel="-- Chọn Quận / Huyện --"
+                  onChange={(nextDistrict) =>
+                    onChangeDraft((p) => {
+                      const nextWards = getWardOptions(p.addressForm.city, nextDistrict);
+                      return {
                         ...p,
-                        addressForm: { ...p.addressForm, district: e.target.value },
-                      }))
-                    }
-                    placeholder="Quận Bình Tân"
-                    className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
-                  />
-                </div>
+                        addressForm: {
+                          ...p.addressForm,
+                          district: nextDistrict,
+                          ward: nextWards[0] || '',
+                        },
+                      };
+                    })
+                  }
+                />
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Thành phố / Tỉnh *
-                  </label>
-                  <input
-                    type="text"
-                    value={addressForm.city}
-                    onChange={(e) =>
-                      onChangeDraft((p) => ({
+                <SelectWithCustomOption
+                  label="Thành phố / Tỉnh *"
+                  value={addressForm.city}
+                  options={provinceOptions}
+                  placeholder="Hồ Chí Minh"
+                  emptyOptionLabel="-- Chọn Thành phố / Tỉnh --"
+                  onChange={(nextCity) =>
+                    onChangeDraft((p) => {
+                      const nextDistricts = getDistrictOptions(nextCity, locations);
+                      const nextDistrict = nextDistricts[0] || '';
+                      const nextWards = getWardOptions(nextCity, nextDistrict);
+                      return {
                         ...p,
-                        hostForm: { ...p.hostForm, city: e.target.value },
-                        addressForm: { ...p.addressForm, city: e.target.value },
-                      }))
-                    }
-                    placeholder="Hồ Chí Minh"
-                    className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
-                  />
-                </div>
+                        hostForm: { ...p.hostForm, city: nextCity },
+                        addressForm: {
+                          ...p.addressForm,
+                          city: nextCity,
+                          district: nextDistrict,
+                          ward: nextWards[0] || '',
+                          postalCode: getDefaultPostalCode(nextCity) || p.addressForm.postalCode,
+                        },
+                      };
+                    })
+                  }
+                />
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">

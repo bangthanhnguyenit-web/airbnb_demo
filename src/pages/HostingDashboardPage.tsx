@@ -48,7 +48,11 @@ import type { User } from '../types/user';
 import { AMENITIES_META } from '../utils/amenities';
 import { formatDateDisplay, formatPrice, getErrorMessage } from '../utils/format';
 import { parseHostStatusFromRole, syncMyHostProfileFromServer } from '../utils/hostSync';
-import { HOST_PROFILES_CHANGED_EVENT, storage } from '../utils/storage';
+import {
+  HOST_CONTENT_CHANGED_EVENT,
+  HOST_PROFILES_CHANGED_EVENT,
+  storage,
+} from '../utils/storage';
 import {
   isValidBankAccount,
   sanitizeBankAccountInput,
@@ -263,6 +267,21 @@ export function HostingDashboardPage() {
     } else {
       setLoading(false);
     }
+
+    const handleContentSync = () => {
+      refreshPosts();
+      refreshActivities();
+      if (isHostAuthorized) {
+        void loadData();
+      }
+    };
+
+    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, handleContentSync);
+    window.addEventListener('storage', handleContentSync);
+    return () => {
+      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, handleContentSync);
+      window.removeEventListener('storage', handleContentSync);
+    };
   }, [isHostAuthorized, loadData, refreshPosts, refreshActivities]);
 
   const hostExperiences = useMemo(
