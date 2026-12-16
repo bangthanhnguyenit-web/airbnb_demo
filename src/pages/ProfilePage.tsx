@@ -38,6 +38,7 @@ import {
   formatPrice,
   getErrorMessage,
 } from '../utils/format';
+import { formatPhoneDisplay, formatUserRoleLabel } from '../utils/hostSync';
 import { storage } from '../utils/storage';
 
 type TripTab = 'all' | 'upcoming' | 'past' | 'activities';
@@ -257,7 +258,7 @@ export function ProfilePage() {
               <h1 className="mt-4 text-xl font-extrabold text-neutral-900">{user.name}</h1>
               <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-0.5 text-xs font-bold text-[#FF385C]">
                 <Shield className="h-3.5 w-3.5" />
-                {user.role || 'USER'}
+                {formatUserRoleLabel(user.role)}
               </span>
             </div>
 
@@ -268,7 +269,7 @@ export function ProfilePage() {
               </div>
               <div className="flex items-center gap-2.5">
                 <Phone className="h-4 w-4 text-neutral-400" />
-                <span>{user.phone || 'Chưa cập nhật'}</span>
+                <span>{formatPhoneDisplay(user.phone)}</span>
               </div>
               <div className="flex items-center gap-2.5">
                 <Calendar className="h-4 w-4 text-neutral-400" />

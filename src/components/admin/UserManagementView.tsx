@@ -17,6 +17,8 @@ import { useDebounce } from '../../hooks/useDebounce';
 import type { User } from '../../types/user';
 import { formatDateDisplay, formatDateInput, getErrorMessage } from '../../utils/format';
 import {
+  formatPhoneDisplay,
+  formatUserRoleLabel,
   parseHostStatusFromRole,
   syncAllHostProfilesFromServer,
   syncHostRoleToServer,
@@ -340,7 +342,7 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
                         )}
                       </td>
                       <td className="px-4 py-3 text-neutral-600">{u.email}</td>
-                      <td className="px-4 py-3 text-neutral-600">{u.phone || '—'}</td>
+                      <td className="px-4 py-3 text-neutral-600">{formatPhoneDisplay(u.phone)}</td>
                       <td className="px-4 py-3">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
@@ -526,7 +528,7 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
                 <strong>Email:</strong> {detailUser.email}
               </p>
               <p>
-                <strong>Số điện thoại:</strong> {detailUser.phone}
+                <strong>Số điện thoại:</strong> {formatPhoneDisplay(detailUser.phone)}
               </p>
               <p>
                 <strong>Ngày sinh:</strong> {formatDateDisplay(detailUser.birthday)}
@@ -535,7 +537,7 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
                 <strong>Giới tính:</strong> {detailUser.gender ? 'Nam' : 'Nữ'}
               </p>
               <p>
-                <strong>Vai trò:</strong> {detailUser.role}
+                <strong>Vai trò:</strong> {formatUserRoleLabel(detailUser.role)}
               </p>
             </div>
           </div>

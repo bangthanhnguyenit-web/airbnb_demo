@@ -30,6 +30,7 @@ import type {
   HostProfile,
   RoomAccessType,
 } from '../types/activity';
+import { isValidBankAccount } from '../utils/vietqr';
 
 export interface PropertyCategoryOption {
   id: string;
@@ -165,3 +166,39 @@ export const buildAddressDetail = (addr: AddressFormFields): HostAddressDetail =
   postalCode: addr.postalCode.trim(),
   fullAddress: formatFullAddress(addr),
 });
+
+export interface Step1ValidationErrors {
+  fullName?: string;
+  phone?: string;
+  identityNumber?: string;
+  bankName?: string;
+  bankAccount?: string;
+}
+
+/** Validates all required Step 1 KYC & payout fields before proceeding or submitting Host onboarding. */
+export const validateStep1HostForm = (form: {
+  fullName: string;
+  phone: string;
+  identityNumber: string;
+  bankName: string;
+  bankAccount: string;
+}): Step1ValidationErrors => {
+  const errors: Step1ValidationErrors = {};
+  if (form.fullName.trim().length < 2) {
+    errors.fullName = 'Vui lòng nhập họ tên chủ nhà (ít nhất 2 ký tự)';
+  }
+  const cleanPhone = form.phone.replace(/\s+/g, '');
+  if (!cleanPhone || cleanPhone === '0900000000' || !/^(0|\+84)\d{8,10}$/.test(cleanPhone)) {
+    errors.phone = 'Nhập SĐT liên hệ thật hợp lệ (9–11 chữ số, bắt đầu bằng 0 hoặc +84)';
+  }
+  if (!/^\d{9,12}$/.test(form.identityNumber.trim())) {
+    errors.identityNumber = 'Số CCCD / CMND phải gồm 9 đến 12 chữ số';
+  }
+  if (!form.bankName.trim()) {
+    errors.bankName = 'Vui lòng chọn ngân hàng nhận tiền';
+  }
+  if (!isValidBankAccount(form.bankAccount)) {
+    errors.bankAccount = 'Số tài khoản ngân hàng phải gồm 6 đến 20 chữ số';
+  }
+  return errors;
+};

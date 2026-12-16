@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   MapPin,
@@ -17,13 +17,15 @@ import {
   ROOM_ACCESS_OPTIONS,
   ROOM_HIGHLIGHT_TAGS,
   SAMPLE_ROOM_IMAGES,
+  validateStep1HostForm,
 } from '../../constants/hostOnboarding';
 import {
   COUNTRY_OPTIONS,
+  fetchWardsForProvince,
   getDefaultPostalCode,
-  getDistrictOptions,
-  getProvinceOptions,
-  getWardOptions,
+  getFallbackWardsForProvince,
+  getProvince34Options,
+  resolveProvince34,
 } from '../../constants/vietnamLocations';
 import type {
   BookingMode,
@@ -34,7 +36,7 @@ import type { LocationItem } from '../../types/location';
 import type { AmenityKey } from '../../types/room';
 import { AMENITIES_META } from '../../utils/amenities';
 import { formatPrice } from '../../utils/format';
-import { isValidBankAccount, sanitizeBankAccountInput } from '../../utils/vietqr';
+import { sanitizeBankAccountInput } from '../../utils/vietqr';
 import { CurrencyPriceInput } from '../common/CurrencyPriceInput';
 import { ImageWithFallback } from '../common/ImageWithFallback';
 import { HostVietQrPreview } from './HostVietQrPreview';
@@ -187,23 +189,50 @@ export function HostOnboardingWizard({
   onSubmit,
 }: HostOnboardingWizardProps) {
   const { step, hostForm, addressForm, createFirstRoom, roomForm } = draft;
+  const [step1Attempted, setStep1Attempted] = useState(false);
+
+  const step1Errors = useMemo(() => validateStep1HostForm(hostForm), [hostForm]);
+  const step1MissingCount = Object.keys(step1Errors).length;
+  const isStep1Complete = step1MissingCount === 0;
 
   const isVietnamAddress = !addressForm.country || addressForm.country === 'Việt Nam';
+  const matchedProvince = useMemo(
+    () => (isVietnamAddress ? resolveProvince34(addressForm.city) : undefined),
+    [isVietnamAddress, addressForm.city],
+  );
   const provinceOptions = useMemo(
-    () => (isVietnamAddress ? getProvinceOptions(locations, addressForm.city) : []),
-    [isVietnamAddress, locations, addressForm.city],
+    () => (isVietnamAddress ? getProvince34Options() : []),
+    [isVietnamAddress],
   );
-  const districtOptions = useMemo(
-    () =>
-      isVietnamAddress
-        ? getDistrictOptions(addressForm.city, locations, addressForm.district)
-        : [],
-    [isVietnamAddress, addressForm.city, locations, addressForm.district],
+  const [loadedWardsMap, setLoadedWardsMap] = useState<Record<number, string[]>>({});
+  const loadingWards = Boolean(
+    isVietnamAddress && matchedProvince && !loadedWardsMap[matchedProvince.code],
   );
-  const wardOptions = useMemo(
-    () => (isVietnamAddress ? getWardOptions(addressForm.city, addressForm.district, addressForm.ward) : []),
-    [isVietnamAddress, addressForm.city, addressForm.district, addressForm.ward],
-  );
+
+  useEffect(() => {
+    if (!isVietnamAddress || !matchedProvince) return;
+    if (loadedWardsMap[matchedProvince.code]) return;
+
+    let active = true;
+    void fetchWardsForProvince(matchedProvince.name).then((wards) => {
+      if (!active) return;
+      setLoadedWardsMap((prev) => ({
+        ...prev,
+        [matchedProvince.code]: wards,
+      }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [isVietnamAddress, matchedProvince, loadedWardsMap]);
+
+  const wardOptions = useMemo(() => {
+    if (!isVietnamAddress) return [];
+    if (!matchedProvince) return getFallbackWardsForProvince(addressForm.city);
+    return loadedWardsMap[matchedProvince.code] || matchedProvince.fallbackWards;
+  }, [isVietnamAddress, matchedProvince, loadedWardsMap, addressForm.city]);
+
+  const selectedCityValue = matchedProvince?.name || addressForm.city;
 
   const fullAddress = formatFullAddress(addressForm);
   const selectedLocation = locations.find((l) => l.id === roomForm.maViTri);
@@ -223,31 +252,26 @@ export function HostOnboardingWizard({
 
   const validateCurrentStep = (): boolean => {
     if (step === 1) {
-      if (!hostForm.fullName.trim()) {
-        toast.error('Vui lòng nhập họ tên chủ nhà');
+      setStep1Attempted(true);
+      const firstError = Object.values(step1Errors)[0];
+      if (firstError) {
+        toast.error(firstError);
         return false;
       }
-      if (!hostForm.phone.trim()) {
-        toast.error('Vui lòng nhập số điện thoại liên hệ');
-        return false;
-      }
-      if (!/^\d{9,12}$/.test(hostForm.identityNumber.trim())) {
-        toast.error('Số CCCD / CMND phải gồm 9 đến 12 chữ số');
-        return false;
-      }
-      if (!isValidBankAccount(hostForm.bankAccount)) {
-        toast.error('Vui lòng nhập số tài khoản ngân hàng hợp lệ (6-20 số)');
-        return false;
-      }
+      setStep1Attempted(false);
     }
 
     if (step === 4) {
-      if (!addressForm.street.trim()) {
-        toast.error('Vui lòng nhập số nhà, tên đường để xác nhận địa chỉ');
+      if (!addressForm.city.trim()) {
+        toast.error('Vui lòng chọn Thành phố / Tỉnh');
         return false;
       }
-      if (!addressForm.city.trim()) {
-        toast.error('Vui lòng nhập thành phố / tỉnh');
+      if (isVietnamAddress && !addressForm.ward.trim()) {
+        toast.error('Vui lòng chọn Phường / Xã / Đặc khu');
+        return false;
+      }
+      if (!addressForm.street.trim()) {
+        toast.error('Vui lòng nhập số nhà, tên đường để xác nhận địa chỉ');
         return false;
       }
     }
@@ -325,14 +349,27 @@ export function HostOnboardingWizard({
         {/* Step 1: Host Identity & Bank */}
           {step === 1 && (
             <div className="space-y-6">
-              <div>
-                <h2 className="text-2xl font-extrabold text-neutral-950">
-                  Xác minh thông tin Chủ nhà &amp; Tài khoản nhận tiền
-                </h2>
-                <p className="mt-1 text-sm text-neutral-500">
-                  Thông tin giúp Admin xét duyệt hồ sơ và tạo mã VietQR nhận thanh toán cho phòng
-                  của bạn.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-extrabold text-neutral-950">
+                    Xác minh thông tin Chủ nhà &amp; Tài khoản nhận tiền
+                  </h2>
+                  <p className="mt-1 text-sm text-neutral-500">
+                    Thông tin cơ bản bắt buộc (<span className="font-bold text-rose-600">*</span>)
+                    để Admin xét duyệt hồ sơ và tạo mã VietQR nhận thanh toán cho phòng của bạn.
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full px-3 py-1 text-xs font-bold ${
+                    isStep1Complete
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {isStep1Complete
+                    ? 'Đã đủ thông tin bắt buộc'
+                    : `Còn ${step1MissingCount}/5 mục bắt buộc`}
+                </span>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -342,6 +379,7 @@ export function HostOnboardingWizard({
                   </label>
                   <input
                     type="text"
+                    required
                     value={hostForm.fullName}
                     onChange={(e) =>
                       onChangeDraft((p) => ({
@@ -349,8 +387,16 @@ export function HostOnboardingWizard({
                         hostForm: { ...p.hostForm, fullName: e.target.value },
                       }))
                     }
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm"
+                    placeholder="Nguyễn Văn A"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
+                      step1Attempted && step1Errors.fullName
+                        ? 'border-rose-400 bg-rose-50/30'
+                        : 'border-neutral-300'
+                    }`}
                   />
+                  {step1Attempted && step1Errors.fullName && (
+                    <p className="mt-1 text-xs font-medium text-rose-600">{step1Errors.fullName}</p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
@@ -358,6 +404,7 @@ export function HostOnboardingWizard({
                   </label>
                   <input
                     type="tel"
+                    required
                     value={hostForm.phone}
                     onChange={(e) =>
                       onChangeDraft((p) => ({
@@ -365,8 +412,16 @@ export function HostOnboardingWizard({
                         hostForm: { ...p.hostForm, phone: e.target.value },
                       }))
                     }
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm"
+                    placeholder="Ví dụ: 0912345678"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
+                      step1Attempted && step1Errors.phone
+                        ? 'border-rose-400 bg-rose-50/30'
+                        : 'border-neutral-300'
+                    }`}
                   />
+                  {step1Attempted && step1Errors.phone && (
+                    <p className="mt-1 text-xs font-medium text-rose-600">{step1Errors.phone}</p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
@@ -374,6 +429,7 @@ export function HostOnboardingWizard({
                   </label>
                   <input
                     type="text"
+                    required
                     value={hostForm.identityNumber}
                     onChange={(e) =>
                       onChangeDraft((p) => ({
@@ -382,12 +438,21 @@ export function HostOnboardingWizard({
                       }))
                     }
                     placeholder="079099001234"
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
+                      step1Attempted && step1Errors.identityNumber
+                        ? 'border-rose-400 bg-rose-50/30'
+                        : 'border-neutral-300'
+                    }`}
                   />
+                  {step1Attempted && step1Errors.identityNumber && (
+                    <p className="mt-1 text-xs font-medium text-rose-600">
+                      {step1Errors.identityNumber}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Ngân hàng nhận tiền (VietQR)
+                    Ngân hàng nhận tiền (VietQR) *
                   </label>
                   <select
                     value={hostForm.bankName}
@@ -397,7 +462,11 @@ export function HostOnboardingWizard({
                         hostForm: { ...p.hostForm, bankName: e.target.value },
                       }))
                     }
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
+                      step1Attempted && step1Errors.bankName
+                        ? 'border-rose-400 bg-rose-50/30'
+                        : 'border-neutral-300'
+                    }`}
                   >
                     {banks.map((b) => (
                       <option key={b} value={b}>
@@ -412,6 +481,7 @@ export function HostOnboardingWizard({
                   </label>
                   <input
                     type="text"
+                    required
                     value={hostForm.bankAccount}
                     onChange={(e) =>
                       onChangeDraft((p) => ({
@@ -423,8 +493,17 @@ export function HostOnboardingWizard({
                       }))
                     }
                     placeholder="1029384756"
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm font-mono"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 font-mono text-sm ${
+                      step1Attempted && step1Errors.bankAccount
+                        ? 'border-rose-400 bg-rose-50/30'
+                        : 'border-neutral-300'
+                    }`}
                   />
+                  {step1Attempted && step1Errors.bankAccount && (
+                    <p className="mt-1 text-xs font-medium text-rose-600">
+                      {step1Errors.bankAccount}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -563,9 +642,8 @@ export function HostOnboardingWizard({
                       const locId = Number(e.target.value);
                       const loc = locations.find((item) => item.id === locId);
                       onChangeDraft((p) => {
-                        const nextCity = loc?.tinhThanh || p.addressForm.city;
-                        const nextDistrict = loc?.tenViTri || p.addressForm.district;
-                        const nextWards = getWardOptions(nextCity, nextDistrict);
+                        const matched = resolveProvince34(loc?.tinhThanh || p.addressForm.city);
+                        const nextCity = matched?.name || loc?.tinhThanh || p.addressForm.city;
                         return {
                           ...p,
                           hostForm: {
@@ -576,9 +654,9 @@ export function HostOnboardingWizard({
                             ...p.addressForm,
                             country: 'Việt Nam',
                             city: nextCity,
-                            district: nextDistrict,
-                            ward: nextWards[0] || '',
-                            postalCode: getDefaultPostalCode(nextCity) || p.addressForm.postalCode,
+                            district: '',
+                            ward: '',
+                            postalCode: matched?.postalCode || getDefaultPostalCode(nextCity),
                           },
                           roomForm: { ...p.roomForm, maViTri: locId },
                         };
@@ -608,6 +686,47 @@ export function HostOnboardingWizard({
                   }
                 />
 
+                <SelectWithCustomOption
+                  label="Thành phố / Tỉnh (34 tỉnh/thành) *"
+                  value={selectedCityValue}
+                  options={provinceOptions}
+                  placeholder="Thành phố Hồ Chí Minh"
+                  emptyOptionLabel="-- Chọn Thành phố / Tỉnh --"
+                  onChange={(nextCity) =>
+                    onChangeDraft((p) => ({
+                      ...p,
+                      hostForm: { ...p.hostForm, city: nextCity },
+                      addressForm: {
+                        ...p.addressForm,
+                        city: nextCity,
+                        district: '',
+                        ward: '',
+                        postalCode: getDefaultPostalCode(nextCity) || p.addressForm.postalCode,
+                      },
+                    }))
+                  }
+                />
+
+                <SelectWithCustomOption
+                  label={
+                    isVietnamAddress ? 'Phường / Xã / Đặc khu *' : 'Phường / Xã / Khu vực'
+                  }
+                  value={addressForm.ward}
+                  options={wardOptions}
+                  placeholder="Ví dụ: Phường Bình Hưng Hòa"
+                  emptyOptionLabel={
+                    loadingWards
+                      ? '-- Đang tải danh sách Phường / Xã --'
+                      : '-- Chọn Phường / Xã / Đặc khu --'
+                  }
+                  onChange={(nextWard) =>
+                    onChangeDraft((p) => ({
+                      ...p,
+                      addressForm: { ...p.addressForm, ward: nextWard },
+                    }))
+                  }
+                />
+
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
                     Số nhà, tên đường (Địa chỉ cụ thể) *
@@ -626,67 +745,6 @@ export function HostOnboardingWizard({
                   />
                 </div>
 
-                <SelectWithCustomOption
-                  label="Phường / Xã"
-                  value={addressForm.ward}
-                  options={wardOptions}
-                  placeholder="Phường Bình Hưng Hòa"
-                  emptyOptionLabel="-- Chọn Phường / Xã --"
-                  onChange={(nextWard) =>
-                    onChangeDraft((p) => ({
-                      ...p,
-                      addressForm: { ...p.addressForm, ward: nextWard },
-                    }))
-                  }
-                />
-
-                <SelectWithCustomOption
-                  label="Quận / Huyện"
-                  value={addressForm.district}
-                  options={districtOptions}
-                  placeholder="Quận Bình Tân"
-                  emptyOptionLabel="-- Chọn Quận / Huyện --"
-                  onChange={(nextDistrict) =>
-                    onChangeDraft((p) => {
-                      const nextWards = getWardOptions(p.addressForm.city, nextDistrict);
-                      return {
-                        ...p,
-                        addressForm: {
-                          ...p.addressForm,
-                          district: nextDistrict,
-                          ward: nextWards[0] || '',
-                        },
-                      };
-                    })
-                  }
-                />
-
-                <SelectWithCustomOption
-                  label="Thành phố / Tỉnh *"
-                  value={addressForm.city}
-                  options={provinceOptions}
-                  placeholder="Hồ Chí Minh"
-                  emptyOptionLabel="-- Chọn Thành phố / Tỉnh --"
-                  onChange={(nextCity) =>
-                    onChangeDraft((p) => {
-                      const nextDistricts = getDistrictOptions(nextCity, locations);
-                      const nextDistrict = nextDistricts[0] || '';
-                      const nextWards = getWardOptions(nextCity, nextDistrict);
-                      return {
-                        ...p,
-                        hostForm: { ...p.hostForm, city: nextCity },
-                        addressForm: {
-                          ...p.addressForm,
-                          city: nextCity,
-                          district: nextDistrict,
-                          ward: nextWards[0] || '',
-                          postalCode: getDefaultPostalCode(nextCity) || p.addressForm.postalCode,
-                        },
-                      };
-                    })
-                  }
-                />
-
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-neutral-700">
                     Mã bưu chính (nếu có)
@@ -701,6 +759,24 @@ export function HostOnboardingWizard({
                       }))
                     }
                     placeholder="700000"
+                    className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                    Tòa nhà / Ghi chú địa chỉ (không bắt buộc)
+                  </label>
+                  <input
+                    type="text"
+                    value={addressForm.district}
+                    onChange={(e) =>
+                      onChangeDraft((p) => ({
+                        ...p,
+                        addressForm: { ...p.addressForm, district: e.target.value },
+                      }))
+                    }
+                    placeholder="Ví dụ: Căn B12.05 hoặc khu dân cư..."
                     className="w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm"
                   />
                 </div>
@@ -1249,7 +1325,11 @@ export function HostOnboardingWizard({
             <button
               type="button"
               onClick={handleNext}
-              className="rounded-lg bg-neutral-950 px-6 py-2.5 text-sm font-bold text-white transition hover:bg-neutral-800"
+              className={`rounded-lg px-6 py-2.5 text-sm font-bold transition ${
+                step === 1 && !isStep1Complete
+                  ? 'bg-neutral-200 text-neutral-600 hover:bg-neutral-300'
+                  : 'bg-neutral-950 text-white hover:bg-neutral-800'
+              }`}
             >
               Tiếp theo
             </button>

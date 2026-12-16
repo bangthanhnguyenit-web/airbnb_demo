@@ -40,6 +40,14 @@ export const isValidBankAccount = (accountNo: string): boolean =>
 /** Resolves VietQR short bank code for a display bank name. */
 export const getVietQrBankCode = (bankName: string): string => BANK_CODES[bankName] || 'VCB';
 
+/** Resolves display bank name from a VietQR short bank code. */
+export const getBankNameByCode = (bankCode?: string): string => {
+  if (!bankCode) return 'Vietcombank';
+  const normalized = bankCode.trim().toUpperCase();
+  const matched = Object.entries(BANK_CODES).find(([, code]) => code === normalized);
+  return matched ? matched[0] : 'Vietcombank';
+};
+
 /** Builds standardized VietQR account info from Host bank details. */
 export const createHostVietQrAccount = (params: {
   bankName: string;

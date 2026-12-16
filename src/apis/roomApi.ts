@@ -8,6 +8,9 @@ import { matchesVietnameseKeyword } from '../utils/vietnamese';
 const isValidRoom = (room: RoomItem): boolean =>
   !isPlaceholderText(room.tenPhong) && Number(room.giaTien) > 0;
 
+const isRoomPubliclyVisible = (room: RoomItem, hiddenSet: Set<number>): boolean =>
+  !hiddenSet.has(room.id) && isValidRoom(room) && storage.isRoomApprovedForPublic(room.id);
+
 const mergeUniqueRooms = (
   apiRooms: RoomItem[],
   localRooms: RoomItem[],
@@ -19,7 +22,7 @@ const mergeUniqueRooms = (
   const combined = [...extraLocal, ...apiRooms];
   return includeHidden
     ? combined
-    : combined.filter((r) => !hiddenSet.has(r.id) && isValidRoom(r));
+    : combined.filter((r) => isRoomPubliclyVisible(r, hiddenSet));
 };
 
 export const roomApi = {
@@ -47,12 +50,16 @@ export const roomApi = {
       '/api/phong-thue/phan-trang-tim-kiem',
       { params: apiParams },
     );
-    const localRooms = storage.getLocalHostRooms().filter((r) =>
-      apiParams.keyword ? matchesVietnameseKeyword(r.tenPhong, apiParams.keyword) : true,
-    );
+    const hiddenSet = includeHidden ? new Set<number>() : new Set(storage.getHiddenRoomIds());
+    const matchingLocalRooms = storage.getLocalHostRooms().filter((r) => {
+      if (apiParams.keyword && !matchesVietnameseKeyword(r.tenPhong, apiParams.keyword)) {
+        return false;
+      }
+      return includeHidden ? true : isRoomPubliclyVisible(r, hiddenSet);
+    });
     const merged = mergeUniqueRooms(
       data.content.data || [],
-      (apiParams.pageIndex || 1) === 1 ? localRooms : [],
+      (apiParams.pageIndex || 1) === 1 ? matchingLocalRooms : [],
       includeHidden,
     );
     return {
@@ -60,7 +67,7 @@ export const roomApi = {
       data: merged,
       totalRow:
         (data.content.totalRow || 0) +
-        ((apiParams.pageIndex || 1) === 1 ? localRooms.length : 0),
+        ((apiParams.pageIndex || 1) === 1 ? matchingLocalRooms.length : 0),
     };
   },
 

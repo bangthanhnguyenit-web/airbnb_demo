@@ -7,7 +7,12 @@ import { HOST_CONTENT_CHANGED_EVENT, storage } from '../utils/storage';
 const loadServices = (): ActivityItem[] => {
   const hostServices = storage
     .getHostActivities()
-    .filter((item) => item.kind === 'service' && item.status !== 'hidden');
+    .filter(
+      (item) =>
+        item.kind === 'service' &&
+        item.status !== 'hidden' &&
+        storage.isHostUserApproved(item.hostUserId),
+    );
   return [...hostServices, ...SERVICES_DATA];
 };
 

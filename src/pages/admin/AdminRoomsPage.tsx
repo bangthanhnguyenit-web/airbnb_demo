@@ -276,6 +276,12 @@ export function AdminRoomsPage() {
                 rooms.map((room) => {
                   const owner = storage.getRoomOwner(room.id);
                   const isHidden = hiddenIds.includes(room.id);
+                  const ownerHostProfile =
+                    owner.ownerRole === 'HOST' && owner.ownerId
+                      ? storage.getHostProfile(owner.ownerId)
+                      : null;
+                  const hostPendingApproval =
+                    owner.ownerRole === 'HOST' && ownerHostProfile?.status !== 'approved';
                   return (
                     <tr key={room.id} className="hover:bg-neutral-50/70">
                       <td className="px-4 py-3 font-semibold">#{room.id}</td>
@@ -314,15 +320,21 @@ export function AdminRoomsPage() {
                         {formatPrice(room.giaTien, currency)}
                       </td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            isHidden
-                              ? 'bg-neutral-200 text-neutral-600'
-                              : 'bg-emerald-50 text-emerald-700'
-                          }`}
-                        >
-                          {isHidden ? 'Đã ẩn' : 'Đang hiển thị'}
-                        </span>
+                        {isHidden ? (
+                          <span className="rounded-full bg-neutral-200 px-2.5 py-0.5 text-xs font-bold text-neutral-600">
+                            Đã ẩn
+                          </span>
+                        ) : hostPendingApproval ? (
+                          <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700">
+                            {ownerHostProfile?.status === 'pending' || !ownerHostProfile
+                              ? 'Chờ Host duyệt'
+                              : 'Host khóa / từ chối'}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                            Đang hiển thị
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">

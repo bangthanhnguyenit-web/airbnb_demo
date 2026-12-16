@@ -47,7 +47,11 @@ import type { RoomItem, RoomPayload } from '../types/room';
 import type { User } from '../types/user';
 import { AMENITIES_META } from '../utils/amenities';
 import { formatDateDisplay, formatPrice, getErrorMessage } from '../utils/format';
-import { parseHostStatusFromRole, syncMyHostProfileFromServer } from '../utils/hostSync';
+import {
+  parseHostStatusFromRole,
+  syncHostRoleToServer,
+  syncMyHostProfileFromServer,
+} from '../utils/hostSync';
 import {
   HOST_CONTENT_CHANGED_EVENT,
   HOST_PROFILES_CHANGED_EVENT,
@@ -207,6 +211,13 @@ export function HostingDashboardPage() {
     storage.saveHostProfile(updated);
     setHostProfile(updated);
     setBankModalOpen(false);
+    if (user && !isAdmin) {
+      void syncHostRoleToServer(user, updated.status, updated).then((syncedUser) => {
+        if (syncedUser && syncedUser.role !== user.role) {
+          dispatch(updateStoredUser({ ...user, role: syncedUser.role }));
+        }
+      });
+    }
     toast.success('Đã cập nhật tài khoản nhận tiền & mã VietQR!');
   };
 

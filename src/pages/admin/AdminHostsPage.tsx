@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { createPortal } from 'react-dom';
 import { userApi } from '../../apis/userApi';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback';
 import { HostVietQrPreview } from '../../components/host/HostVietQrPreview';
@@ -36,6 +37,8 @@ import {
   getErrorMessage,
 } from '../../utils/format';
 import {
+  encodeHostServerRole,
+  formatPhoneDisplay,
   getHostReapplyCooldown,
   syncAllHostProfilesFromServer,
   syncHostRoleToServer,
@@ -62,6 +65,20 @@ const PROPERTY_TYPE_LABELS: Record<HostProfile['propertyType'], string> = {
   villa: 'Biệt thự',
   private_room: 'Phòng riêng',
 };
+
+const REJECT_PRESET_REASONS = [
+  'Thông tin CCCD/CMND chưa hợp lệ hoặc chưa rõ ràng',
+  'Số tài khoản ngân hàng / thông tin nhận tiền chưa khớp',
+  'Địa chỉ chỗ ở chưa chính xác hoặc thiếu thông tin',
+  'Số điện thoại liên hệ chưa xác thực được',
+  'Hình ảnh / mô tả chỗ ở chưa đạt tiêu chuẩn Airbnb',
+];
+
+const SUSPEND_PRESET_REASONS = [
+  'Vi phạm tiêu chuẩn vệ sinh hoặc an toàn PCCC',
+  'Nhận nhiều phản hồi tiêu cực từ khách đặt phòng',
+  'Cần xác minh lại thông tin chủ nhà và chỗ ở',
+];
 
 export function AdminHostsPage() {
   const currency = useAppSelector((state) => state.currency.code);
@@ -90,6 +107,8 @@ export function AdminHostsPage() {
     action: 'rejected' | 'suspended';
   } | null>(null);
   const [actionReason, setActionReason] = useState('');
+  const [actionConfirmed, setActionConfirmed] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState(false);
 
   const [createHostOpen, setCreateHostOpen] = useState(false);
   const [creatingHost, setCreatingHost] = useState(false);
@@ -203,28 +222,44 @@ export function AdminHostsPage() {
     toast.success(`Đã kích hoạt quyền Host cho ${profile.fullName}`);
   };
 
-  const handleConfirmReasonAction = async () => {
+  const openReasonModal = (profile: HostProfile, action: 'rejected' | 'suspended') => {
+    setActionTarget({ profile, action });
+    setActionReason('');
+    setActionConfirmed(false);
+  };
+
+  const handleConfirmReasonAction = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (!actionTarget) return;
-    const defaultMsg =
-      actionTarget.action === 'suspended'
-        ? 'Tạm khóa bởi quản trị viên'
-        : 'Thông tin xác minh chưa hợp lệ';
+
+    const cleanReason = actionReason.trim();
+    if (cleanReason.length < 5) {
+      toast.error('Vui lòng nhập hoặc chọn lý do cụ thể (tối thiểu 5 ký tự)');
+      return;
+    }
+    if (!actionConfirmed) {
+      toast.error('Vui lòng tích vào ô xác nhận trước khi thực hiện');
+      return;
+    }
+
     const targetProfile = actionTarget.profile;
     const targetAction = actionTarget.action;
-    storage.updateHostStatus(
-      targetProfile.userId,
-      targetAction,
-      actionReason.trim() || defaultMsg,
-    );
-    refreshAll();
-    setActionTarget(null);
-    setActionReason('');
-    await syncHostRoleToServerById(targetProfile.userId, targetAction, targetProfile);
-    toast.success(
-      targetAction === 'suspended'
-        ? `Đã tạm khóa Host ${targetProfile.fullName}`
-        : `Đã từ chối hồ sơ của ${targetProfile.fullName}`,
-    );
+    try {
+      setSubmittingAction(true);
+      storage.updateHostStatus(targetProfile.userId, targetAction, cleanReason);
+      refreshAll();
+      setActionTarget(null);
+      setActionReason('');
+      setActionConfirmed(false);
+      await syncHostRoleToServerById(targetProfile.userId, targetAction, targetProfile);
+      toast.success(
+        targetAction === 'suspended'
+          ? `Đã tạm khóa Host ${targetProfile.fullName}`
+          : `Đã từ chối hồ sơ của ${targetProfile.fullName}`,
+      );
+    } finally {
+      setSubmittingAction(false);
+    }
   };
 
   const openEditModal = (profile: HostProfile) => {
@@ -305,7 +340,11 @@ export function AdminHostsPage() {
         phone: newHostForm.phone.trim(),
         birthday: '1995-01-01',
         gender: true,
-        role: 'HOST_APPROVED',
+        role: encodeHostServerRole('approved', {
+          bankName: newHostForm.bankName,
+          bankAccount: sanitizeBankAccountInput(newHostForm.bankAccount),
+          identityNumber: newHostForm.identityNumber.trim(),
+        }),
       });
 
       const createdProfile: HostProfile = {
@@ -520,7 +559,7 @@ export function AdminHostsPage() {
                           </td>
                           <td className="px-4 py-3 text-xs text-neutral-700">
                             <p>CCCD: {profile.identityNumber}</p>
-                            <p>SĐT: {profile.phone}</p>
+                            <p>SĐT: {formatPhoneDisplay(profile.phone)}</p>
                           </td>
                           <td className="px-4 py-3 text-xs text-neutral-700">
                             <p className="font-semibold">{profile.bankName}</p>
@@ -597,9 +636,7 @@ export function AdminHostsPage() {
                               {profile.status === 'approved' && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setActionTarget({ profile, action: 'suspended' })
-                                  }
+                                  onClick={() => openReasonModal(profile, 'suspended')}
                                   title="Tạm khóa quyền Host"
                                   className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100"
                                 >
@@ -610,9 +647,7 @@ export function AdminHostsPage() {
                               {profile.status === 'pending' && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setActionTarget({ profile, action: 'rejected' })
-                                  }
+                                  onClick={() => openReasonModal(profile, 'rejected')}
                                   title="Từ chối hồ sơ"
                                   className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100"
                                 >
@@ -844,7 +879,7 @@ export function AdminHostsPage() {
                 <strong>Email:</strong> {detailTarget.email || 'Chưa cập nhật'}
               </p>
               <p>
-                <strong>SĐT:</strong> {detailTarget.phone}
+                <strong>SĐT:</strong> {formatPhoneDisplay(detailTarget.phone)}
               </p>
               <p>
                 <strong>CCCD/CMND:</strong> {detailTarget.identityNumber}
@@ -915,6 +950,32 @@ export function AdminHostsPage() {
                 </div>
               )}
             </div>
+            {detailTarget.status === 'pending' && (
+              <div className="mt-5 flex justify-end gap-2.5 border-t border-neutral-100 pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailTarget;
+                    setDetailTarget(null);
+                    openReasonModal(target, 'rejected');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-600 hover:bg-rose-100"
+                >
+                  <XCircle className="h-4 w-4" /> Từ chối hồ sơ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailTarget;
+                    setDetailTarget(null);
+                    void handleApprove(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <Check className="h-4 w-4" /> Phê duyệt Host
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1023,55 +1084,158 @@ export function AdminHostsPage() {
         </div>
       )}
 
-      {/* Reject / Suspend Reason Modal */}
-      {actionTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-bold text-neutral-900">
-                {actionTarget.action === 'suspended'
-                  ? `Tạm khóa Host #${actionTarget.profile.userId}`
-                  : `Từ chối hồ sơ Host #${actionTarget.profile.userId}`}
-              </h3>
-              <button type="button" onClick={() => setActionTarget(null)}>
-                <X className="h-5 w-5 text-neutral-500" />
-              </button>
+      {/* Reject / Suspend Reason & Confirmation Modal */}
+      {actionTarget &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+            onClick={() => {
+              if (!submittingAction) setActionTarget(null);
+            }}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                      actionTarget.action === 'suspended'
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-rose-100 text-rose-600'
+                    }`}
+                  >
+                    {actionTarget.action === 'suspended' ? (
+                      <Ban className="h-5 w-5" />
+                    ) : (
+                      <XCircle className="h-5 w-5" />
+                    )}
+                  </span>
+                  <div>
+                    <h3 className="text-lg font-bold text-neutral-900">
+                      {actionTarget.action === 'suspended'
+                        ? `Tạm khóa tài khoản Host #${actionTarget.profile.userId}`
+                        : `Từ chối tài khoản Host #${actionTarget.profile.userId}`}
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      {actionTarget.profile.fullName} ·{' '}
+                      {formatPhoneDisplay(actionTarget.profile.phone)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={submittingAction}
+                  onClick={() => setActionTarget(null)}
+                  aria-label="Đóng"
+                >
+                  <X className="h-5 w-5 text-neutral-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmReasonAction} className="space-y-4">
+                {actionTarget.action === 'rejected' && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+                    Lưu ý: Sau khi xác nhận từ chối, tài khoản này sẽ thấy lý do từ chối và phải
+                    chờ đủ <strong>2 ngày</strong> mới được phép đăng ký làm Host lại.
+                  </p>
+                )}
+
+                <div>
+                  <p className="mb-2 text-xs font-semibold text-neutral-700">
+                    Chọn nhanh lý do phổ biến:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(actionTarget.action === 'suspended'
+                      ? SUSPEND_PRESET_REASONS
+                      : REJECT_PRESET_REASONS
+                    ).map((preset) => {
+                      const active = actionReason.trim() === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setActionReason(preset)}
+                          className={`rounded-full border px-3 py-1 text-left text-[11px] font-semibold transition ${
+                            active
+                              ? 'border-rose-600 bg-rose-50 text-rose-700'
+                              : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-neutral-700">
+                    {actionTarget.action === 'suspended' ? 'Lý do tạm khóa *' : 'Lý do từ chối *'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={actionReason}
+                    onChange={(e) => setActionReason(e.target.value)}
+                    placeholder="Nhập lý do chi tiết để gửi thông báo tới chủ nhà..."
+                    className="w-full rounded-xl border border-neutral-300 p-3 text-sm focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={actionConfirmed}
+                    onChange={(e) => setActionConfirmed(e.target.checked)}
+                    className="mt-0.5 accent-rose-600"
+                  />
+                  <span>
+                    {actionTarget.action === 'suspended' ? (
+                      <>
+                        Tôi xác nhận <strong>tạm khóa</strong> tài khoản Host{' '}
+                        <strong>{actionTarget.profile.fullName}</strong> với lý do trên.
+                      </>
+                    ) : (
+                      <>
+                        Tôi xác nhận <strong>từ chối</strong> hồ sơ Host{' '}
+                        <strong>{actionTarget.profile.fullName}</strong> với lý do trên.
+                      </>
+                    )}
+                  </span>
+                </label>
+
+                <div className="flex justify-end gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={submittingAction}
+                    onClick={() => setActionTarget(null)}
+                    className="rounded-xl border border-neutral-300 px-4 py-2 text-sm font-semibold hover:bg-neutral-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      submittingAction || actionReason.trim().length < 5 || !actionConfirmed
+                    }
+                    className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-bold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submittingAction
+                      ? 'Đang xử lý...'
+                      : actionTarget.action === 'suspended'
+                        ? 'Xác nhận tạm khóa'
+                        : 'Xác nhận từ chối'}
+                  </button>
+                </div>
+              </form>
             </div>
-            <p className="mb-3 text-xs text-neutral-600">
-              Nhập lý do áp dụng cho <strong>{actionTarget.profile.fullName}</strong>:
-            </p>
-            {actionTarget.action === 'rejected' && (
-              <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Lưu ý: Sau khi bị từ chối, tài khoản này phải chờ đủ <strong>2 ngày</strong> mới
-                được phép đăng ký làm Host lại.
-              </p>
-            )}
-            <textarea
-              rows={3}
-              value={actionReason}
-              onChange={(e) => setActionReason(e.target.value)}
-              placeholder="Ví dụ: Thông tin chưa chính xác hoặc vi phạm quy định..."
-              className="w-full rounded-xl border border-neutral-300 p-3 text-sm focus:border-rose-500 focus:outline-none"
-            />
-            <div className="mt-4 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setActionTarget(null)}
-                className="rounded-xl border border-neutral-300 px-4 py-2 text-sm font-semibold"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmReasonAction}
-                className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-bold text-white hover:bg-rose-700"
-              >
-                Xác nhận
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* Create New Host Modal */}
       {createHostOpen && (

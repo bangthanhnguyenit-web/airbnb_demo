@@ -23,7 +23,8 @@ import {
   HostOnboardingWizard,
   type HostOnboardingDraft,
 } from '../components/host/HostOnboardingWizard';
-import { buildAddressDetail } from '../constants/hostOnboarding';
+import { buildAddressDetail, validateStep1HostForm } from '../constants/hostOnboarding';
+import { getDefaultPostalCode, resolveProvince34 } from '../constants/vietnamLocations';
 import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
@@ -35,12 +36,17 @@ import { formatDateDisplay, formatDateTimeDisplay, formatPrice } from '../utils/
 import {
   getHostReapplyCooldown,
   HOST_REJECTION_COOLDOWN_DAYS,
+  isPlaceholderPhone,
   parseHostStatusFromRole,
   syncHostRoleToServer,
   syncMyHostProfileFromServer,
 } from '../utils/hostSync';
 import { HOST_PROFILES_CHANGED_EVENT, storage } from '../utils/storage';
-import { sanitizeBankAccountInput, VIETQR_BANK_OPTIONS } from '../utils/vietqr';
+import {
+  isValidBankAccount,
+  sanitizeBankAccountInput,
+  VIETQR_BANK_OPTIONS,
+} from '../utils/vietqr';
 
 const ESTIMATED_NIGHTLY_USD = 55;
 
@@ -50,20 +56,59 @@ const createInitialDraft = (
   defaultLocationId = 1,
 ): HostOnboardingDraft => {
   const savedDraft = storage.getHostOnboardingDraft<HostOnboardingDraft>(user?.id);
-  if (savedDraft) return savedDraft;
+  if (savedDraft) {
+    const cleanedHostForm = {
+      ...savedDraft.hostForm,
+      phone: isPlaceholderPhone(savedDraft.hostForm.phone) ? '' : savedDraft.hostForm.phone,
+    };
+    const resolvedSavedProvince = resolveProvince34(savedDraft.addressForm.city);
+    const cleanedAddressForm = {
+      ...savedDraft.addressForm,
+      city: resolvedSavedProvince?.name || savedDraft.addressForm.city,
+      postalCode:
+        savedDraft.addressForm.postalCode ||
+        (resolvedSavedProvince ? resolvedSavedProvince.postalCode : ''),
+    };
+    const isStep1Valid = Object.keys(validateStep1HostForm(cleanedHostForm)).length === 0;
+    return {
+      ...savedDraft,
+      step: isStep1Valid ? savedDraft.step : 1,
+      hostForm: cleanedHostForm,
+      addressForm: cleanedAddressForm,
+    };
+  }
+
+  const defaultProvince =
+    resolveProvince34(hostProfile?.addressDetail?.city || hostProfile?.city)?.name ||
+    'Thành phố Hồ Chí Minh';
+
+  const initialPhone = !isPlaceholderPhone(hostProfile?.phone)
+    ? hostProfile!.phone
+    : !isPlaceholderPhone(user?.phone)
+      ? user!.phone
+      : '';
+
+  const initialIdentity =
+    hostProfile?.identityNumber && /^\d{9,12}$/.test(hostProfile.identityNumber.trim())
+      ? hostProfile.identityNumber.trim()
+      : '';
+  const initialBankAccount =
+    hostProfile?.bankAccount && isValidBankAccount(hostProfile.bankAccount)
+      ? hostProfile.bankAccount.trim()
+      : '';
 
   return {
     step: 1,
     hostForm: {
       fullName: hostProfile?.fullName || user?.name || '',
-      phone: hostProfile?.phone || user?.phone || '',
-      identityNumber: hostProfile?.identityNumber || '',
-      city: hostProfile?.city || 'Hồ Chí Minh',
+      phone: initialPhone,
+      identityNumber: initialIdentity,
+      city: hostProfile?.city || defaultProvince,
       propertyType: hostProfile?.propertyType || 'entire_home',
       propertyCategory: hostProfile?.propertyCategory || 'Nhà',
       roomAccessType: hostProfile?.roomAccessType || 'entire_home',
       bankName: hostProfile?.bankName || 'Vietcombank',
-      bankAccount: hostProfile?.bankAccount || '',
+      bankAccount: initialBankAccount,
       bio: hostProfile?.bio || '',
       agreedPolicy: false,
     },
@@ -72,8 +117,8 @@ const createInitialDraft = (
       street: hostProfile?.addressDetail?.street || '',
       ward: hostProfile?.addressDetail?.ward || '',
       district: hostProfile?.addressDetail?.district || '',
-      city: hostProfile?.addressDetail?.city || hostProfile?.city || 'Hồ Chí Minh',
-      postalCode: hostProfile?.addressDetail?.postalCode || '',
+      city: defaultProvince,
+      postalCode: hostProfile?.addressDetail?.postalCode || getDefaultPostalCode(defaultProvince),
       exactLocationOnMap: hostProfile?.exactLocationOnMap ?? true,
     },
     createFirstRoom: true,
@@ -85,7 +130,7 @@ const createInitialDraft = (
       phongNgu: 1,
       giuong: 1,
       phongTam: 1,
-      bedroomLock: hostProfile?.bedroomLock ?? true,
+      bedroomLock: hostProfile?.bedroomLock ?? null,
       bookingMode: hostProfile?.bookingMode || 'instant',
       hinhAnh:
         'https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?auto=format&fit=crop&w=900&q=80',
@@ -215,6 +260,15 @@ export function BecomeHostPage() {
 
     const { hostForm, addressForm, createFirstRoom, roomForm } = draft;
 
+    const step1Errors = validateStep1HostForm(hostForm);
+    const firstStep1Error = Object.values(step1Errors)[0];
+    if (firstStep1Error) {
+      toast.error(`Vui lòng hoàn tất Bước 1: ${firstStep1Error}`);
+      setDraft((prev) => ({ ...prev, step: 1 }));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     if (!hostForm.agreedPolicy) {
       toast.error('Vui lòng đồng ý với điều khoản và tiêu chuẩn đón tiếp của Host');
       return;
@@ -342,9 +396,14 @@ export function BecomeHostPage() {
           const syncedProfile: HostProfile = { ...newProfile, syncedToServer: true };
           storage.saveHostProfile(syncedProfile);
           setHostProfile(syncedProfile);
-          if (syncedUser.role !== user.role) {
-            dispatch(updateStoredUser({ ...user, role: syncedUser.role }));
-          }
+          dispatch(
+            updateStoredUser({
+              ...user,
+              name: newProfile.fullName || user.name,
+              phone: newProfile.phone,
+              role: syncedUser.role,
+            }),
+          );
         }
       } else {
         const syncedAdminHost: HostProfile = { ...newProfile, syncedToServer: true };
@@ -355,7 +414,9 @@ export function BecomeHostPage() {
       toast.success(
         isAdmin
           ? 'Đã kích hoạt quyền Host!'
-          : 'Đã gửi hồ sơ đăng ký Host & đồng bộ lên Admin chờ phê duyệt.',
+          : createFirstRoom
+            ? 'Đã gửi hồ sơ Host! Phòng của bạn sẽ hiển thị công khai sau khi Admin phê duyệt.'
+            : 'Đã gửi hồ sơ đăng ký Host & đồng bộ lên Admin chờ phê duyệt.',
       );
     } finally {
       setSubmitting(false);

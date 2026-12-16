@@ -151,6 +151,32 @@ export function RoomDetailPage() {
 
   const amenities = getRoomAmenities(room);
   const roomOwner = storage.getRoomOwner(room.id);
+  const ownerHostProfile = roomOwner.ownerId ? storage.getHostProfile(roomOwner.ownerId) : null;
+  const isUnapprovedHostRoom =
+    roomOwner.ownerRole === 'HOST' && ownerHostProfile?.status !== 'approved';
+  const canPreviewUnapproved =
+    currentUser?.role?.toUpperCase() === 'ADMIN' ||
+    (Boolean(roomOwner.ownerId) && currentUser?.id === roomOwner.ownerId);
+
+  if (isUnapprovedHostRoom && !canPreviewUnapproved) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-16">
+        <EmptyState
+          title="Chỗ ở đang chờ Admin phê duyệt"
+          description="Hồ sơ Chủ nhà của chỗ ở này đang chờ xét duyệt nên phòng chưa mở hiển thị công khai."
+          action={
+            <Link
+              to={ROUTES.ROOMS}
+              className="inline-flex items-center gap-2 rounded-xl bg-neutral-900 px-5 py-2.5 text-sm font-semibold text-white"
+            >
+              <ArrowLeft className="h-4 w-4" /> Quay lại danh sách phòng
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
   const roomExtra = storage.getRoomExtraMeta(room.id);
   const locationDisplay = location
     ? `${location.tenViTri}, ${location.tinhThanh}, ${location.quocGia}`
@@ -163,6 +189,20 @@ export function RoomDetailPage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      {isUnapprovedHostRoom && (
+        <div className="mb-5 flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+          <Clock className="h-4 w-4 shrink-0 text-amber-700" />
+          <span>
+            Chế độ xem trước — Chỗ ở này chưa hiển thị cho khách vì hồ sơ Host đang ở trạng thái{' '}
+            <strong>
+              {ownerHostProfile?.status === 'pending' || !ownerHostProfile
+                ? 'chờ Admin phê duyệt'
+                : ownerHostProfile.status}
+            </strong>
+            .
+          </span>
+        </div>
+      )}
       {/* Breadcrumb & Title */}
       <div className="mb-5">
         <Link

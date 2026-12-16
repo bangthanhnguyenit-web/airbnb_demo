@@ -150,6 +150,7 @@ export const storage = {
     all[userId] = updated;
     localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(all));
     notifyHostProfilesChanged();
+    notifyHostContentChanged();
     return updated;
   },
   removeHostProfile(userId: number): void {
@@ -160,6 +161,19 @@ export const storage = {
     delete all[userId];
     localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(all));
     notifyHostProfilesChanged();
+    notifyHostContentChanged();
+  },
+  isHostUserApproved(userId?: number): boolean {
+    if (!userId) return true;
+    const profile = this.getHostProfile(userId);
+    if (!profile) return true;
+    return profile.status === 'approved';
+  },
+  isRoomApprovedForPublic(roomId: number): boolean {
+    const owner = this.getRoomOwner(roomId);
+    if (owner.ownerRole !== 'HOST' || !owner.ownerId) return true;
+    const profile = this.getHostProfile(owner.ownerId);
+    return profile?.status === 'approved';
   },
   getHostPosts(): HostPost[] {
     return safeParseJson<HostPost[]>(

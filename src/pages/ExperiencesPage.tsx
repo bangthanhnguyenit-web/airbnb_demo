@@ -7,7 +7,12 @@ import { HOST_CONTENT_CHANGED_EVENT, storage } from '../utils/storage';
 const loadExperiences = (): ActivityItem[] => {
   const hostExperiences = storage
     .getHostActivities()
-    .filter((item) => item.kind === 'experience' && item.status !== 'hidden');
+    .filter(
+      (item) =>
+        item.kind === 'experience' &&
+        item.status !== 'hidden' &&
+        storage.isHostUserApproved(item.hostUserId),
+    );
   return [...hostExperiences, ...EXPERIENCES_DATA];
 };
 

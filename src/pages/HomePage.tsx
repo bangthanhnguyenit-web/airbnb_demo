@@ -122,7 +122,9 @@ export function HomePage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activePost, setActivePost] = useState<HostPost | null>(null);
   const [hostPosts, setHostPosts] = useState<HostPost[]>(() =>
-    storage.getHostPosts().filter((p) => p.status === 'published'),
+    storage
+      .getHostPosts()
+      .filter((p) => p.status === 'published' && storage.isHostUserApproved(p.hostUserId)),
   );
 
   const locationRowRef = useRef<HTMLDivElement>(null);
@@ -150,7 +152,11 @@ export function HomePage() {
     };
 
     const syncHostContent = () => {
-      setHostPosts(storage.getHostPosts().filter((p) => p.status === 'published'));
+      setHostPosts(
+        storage
+          .getHostPosts()
+          .filter((p) => p.status === 'published' && storage.isHostUserApproved(p.hostUserId)),
+      );
       void loadHomeData(false);
     };
 
