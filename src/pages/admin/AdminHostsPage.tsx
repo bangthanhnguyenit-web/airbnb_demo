@@ -48,6 +48,8 @@ import {
   encodeHostServerRole,
   formatPhoneDisplay,
   getHostReapplyCooldown,
+  isPlaceholderPhone,
+  publishPendingHostRoom,
   syncAllHostProfilesFromServer,
   syncHostRoleToServer,
   syncHostRoleToServerById,
@@ -138,6 +140,7 @@ export function AdminHostsPage() {
   });
 
   const refreshAll = useCallback(() => {
+    storage.reclaimUnapprovedHostRooms();
     setProfiles(storage.getAllHostProfiles());
     setPosts(storage.getHostPosts());
     setActivities(storage.getHostActivities());
@@ -228,6 +231,9 @@ export function AdminHostsPage() {
 
         const ownerId = explicitOwner?.ownerId ?? profileByRoom?.userId;
         const hostProfile = (ownerId ? profileById.get(ownerId) : undefined) || profileByRoom;
+        if (hostProfile?.status === 'pending' || hostProfile?.status === 'rejected') {
+          return null;
+        }
         const ownerName =
           hostProfile?.fullName || explicitOwner?.ownerName || 'Chủ nhà (Host)';
 
@@ -314,10 +320,25 @@ export function AdminHostsPage() {
   );
 
   const handleApprove = async (profile: HostProfile) => {
-    storage.updateHostStatus(profile.userId, 'approved');
+    const approvedProfile = storage.updateHostStatus(profile.userId, 'approved') || {
+      ...profile,
+      status: 'approved' as const,
+    };
+    const published = await publishPendingHostRoom(approvedProfile);
+    if (published) {
+      await loadHostRoomsAndLocations();
+    }
     refreshAll();
-    await syncHostRoleToServerById(profile.userId, 'approved', profile);
-    toast.success(`Đã kích hoạt quyền Host cho ${profile.fullName}`);
+    await syncHostRoleToServerById(
+      profile.userId,
+      'approved',
+      published?.hostProfile || approvedProfile,
+    );
+    toast.success(
+      published
+        ? `Đã phê duyệt Host ${profile.fullName} và tự động đăng phòng "${published.roomTitle}"!`
+        : `Đã kích hoạt quyền Host cho ${profile.fullName}`,
+    );
   };
 
   const openReasonModal = (profile: HostProfile, action: 'rejected' | 'suspended') => {
@@ -345,6 +366,9 @@ export function AdminHostsPage() {
     try {
       setSubmittingAction(true);
       storage.updateHostStatus(targetProfile.userId, targetAction, cleanReason);
+      if (targetAction === 'rejected') {
+        storage.reclaimUnapprovedHostRooms(targetProfile.userId);
+      }
       refreshAll();
       setActionTarget(null);
       setActionReason('');
@@ -364,7 +388,7 @@ export function AdminHostsPage() {
     setEditTarget(profile);
     setEditForm({
       fullName: profile.fullName,
-      phone: profile.phone,
+      phone: isPlaceholderPhone(profile.phone) ? '' : profile.phone,
       city: profile.city,
       bankName: profile.bankName,
       bankAccount: profile.bankAccount,
@@ -378,6 +402,7 @@ export function AdminHostsPage() {
     const updatedProfile: HostProfile = {
       ...editTarget,
       ...editForm,
+      phone: editForm.phone.trim(),
       bankAccount: sanitizeBankAccountInput(editForm.bankAccount),
       syncedToServer: true,
     };
@@ -713,6 +738,18 @@ export function AdminHostsPage() {
                               {hostRoomCount} phòng · {hostActivityCount} TN/DV
                             </p>
                             <p className="text-neutral-500">{hostPostCount} bài viết</p>
+                            {profile.status === 'pending' && profile.pendingRoom && (
+                              <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                                1 chỗ ở dự kiến chờ duyệt
+                              </p>
+                            )}
+                            {profile.status === 'approved' &&
+                              hostRoomCount === 0 &&
+                              !profile.pendingRoom && (
+                                <p className="mt-0.5 text-[11px] text-neutral-400">
+                                  Chưa đăng từ /hosting
+                                </p>
+                              )}
                           </td>
                           <td className="px-4 py-3">
                             <span
@@ -821,8 +858,8 @@ export function AdminHostsPage() {
         <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50/70 px-4 py-2.5 text-xs text-neutral-600">
             <span>
-              Hiển thị toàn bộ <strong>Phòng cho thuê</strong> do Host đăng (tại bước ĐK Host hoặc{' '}
-              <code>/hosting</code>).
+              Hiển thị các <strong>Phòng cho thuê</strong> do Host đã được Admin duyệt đăng tải
+              tại <code>/hosting</code>.
             </span>
             <Link
               to={ROUTES.ADMIN_ROOMS}
@@ -908,8 +945,18 @@ export function AdminHostsPage() {
                               Đang ẩn
                             </span>
                           ) : hostNotApproved ? (
-                            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700">
-                              Chờ duyệt Host
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                hostProfile?.status === 'rejected'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              {hostProfile?.status === 'rejected'
+                                ? 'Host bị từ chối'
+                                : hostProfile?.status === 'suspended'
+                                  ? 'Host tạm khóa'
+                                  : 'Chờ duyệt Host'}
                             </span>
                           ) : (
                             <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
@@ -1232,6 +1279,30 @@ export function AdminHostsPage() {
               <p>
                 <strong>Giới thiệu:</strong> {detailTarget.bio || 'Không có'}
               </p>
+              {detailTarget.pendingRoom && (
+                <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                  <p className="text-xs font-bold text-neutral-900">
+                    Chỗ ở dự kiến kèm hồ sơ (Chưa đăng — chỉ mở sau khi duyệt Host)
+                  </p>
+                  <div className="mt-2 flex items-center gap-3">
+                    <ImageWithFallback
+                      src={detailTarget.pendingRoom.hinhAnh}
+                      alt={detailTarget.pendingRoom.tenPhong}
+                      className="h-12 w-16 shrink-0 rounded-lg object-cover"
+                    />
+                    <div className="min-w-0 text-xs text-neutral-600">
+                      <p className="truncate font-bold text-neutral-900">
+                        {detailTarget.pendingRoom.tenPhong}
+                      </p>
+                      <p>
+                        {formatPrice(detailTarget.pendingRoom.giaTien, currency)}/đêm ·{' '}
+                        {detailTarget.pendingRoom.khach} khách · {detailTarget.pendingRoom.phongNgu}{' '}
+                        PN
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
               <p>
                 <strong>Thống kê đăng tải:</strong>{' '}
                 {roomCountByHost.get(detailTarget.userId)?.size || 0} phòng ·{' '}

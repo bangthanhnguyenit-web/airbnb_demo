@@ -12,6 +12,35 @@ export interface HostAddressDetail {
   fullAddress: string;
 }
 
+export interface PendingHostRoom {
+  tenPhong: string;
+  khach: number;
+  phongNgu: number;
+  giuong: number;
+  phongTam: number;
+  moTa: string;
+  giaTien: number;
+  mayGiat: boolean;
+  banLa: boolean;
+  tivi: boolean;
+  dieuHoa: boolean;
+  wifi: boolean;
+  bep: boolean;
+  doXe: boolean;
+  hoBoi: boolean;
+  banUi: boolean;
+  maViTri: number;
+  hinhAnh: string;
+  bedroomLock?: boolean | null;
+  bookingMode?: BookingMode;
+  safetyAmenities?: string[];
+  highlights?: string[];
+  propertyCategory?: string;
+  roomAccessType?: RoomAccessType;
+  addressDetail?: HostAddressDetail;
+  exactLocationOnMap?: boolean;
+}
+
 export interface HostProfile {
   userId: number;
   fullName: string;
@@ -28,6 +57,7 @@ export interface HostProfile {
   bookingMode?: BookingMode;
   safetyAmenities?: string[];
   highlights?: string[];
+  pendingRoom?: PendingHostRoom;
   bankName: string;
   bankAccount: string;
   bio: string;

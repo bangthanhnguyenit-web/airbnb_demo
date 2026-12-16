@@ -296,6 +296,110 @@ export const storage = {
       ownerRole: 'SYSTEM',
     };
   },
+  /** Moves any local rooms owned by pending/rejected Hosts back into HostProfile.pendingRoom so unapproved Hosts never hold published listings. */
+  reclaimUnapprovedHostRooms(targetUserId?: number): boolean {
+    const profilesMap = safeParseJson<Record<number, HostProfile>>(
+      localStorage.getItem(STORAGE_KEYS.HOST_PROFILES),
+      {},
+    );
+    const localRooms = safeParseJson<RoomItem[]>(
+      localStorage.getItem(STORAGE_KEYS.HOST_LOCAL_ROOMS),
+      [],
+    );
+    const ownersMap = safeParseJson<Record<number, RoomOwnerInfo>>(
+      localStorage.getItem(STORAGE_KEYS.ROOM_OWNERS),
+      {},
+    );
+    const extraMetaMap = safeParseJson<Record<number, RoomExtraMeta>>(
+      localStorage.getItem(STORAGE_KEYS.ROOM_EXTRA_META),
+      {},
+    );
+
+    const unapprovedUserIds = new Set<number>();
+    for (const profile of Object.values(profilesMap)) {
+      if (targetUserId !== undefined && profile.userId !== targetUserId) continue;
+      if (profile.status === 'pending' || profile.status === 'rejected') {
+        unapprovedUserIds.add(profile.userId);
+      }
+    }
+    if (unapprovedUserIds.size === 0) return false;
+
+    const roomIdsToRemove = new Set<number>();
+    let changed = false;
+
+    for (const userId of unapprovedUserIds) {
+      const profile = profilesMap[userId];
+      if (!profile) continue;
+
+      const ownedRoomIds = new Set<number>(profile.roomIds || []);
+      for (const owner of Object.values(ownersMap)) {
+        if (owner.ownerRole === 'HOST' && owner.ownerId === userId) {
+          ownedRoomIds.add(owner.roomId);
+        }
+      }
+
+      if (ownedRoomIds.size === 0) continue;
+
+      for (const rId of ownedRoomIds) {
+        const localRoom = localRooms.find((r) => r.id === rId);
+        if (localRoom) {
+          if (!profile.pendingRoom) {
+            const extra = extraMetaMap[rId];
+            profile.pendingRoom = {
+              tenPhong: localRoom.tenPhong,
+              khach: localRoom.khach,
+              phongNgu: localRoom.phongNgu,
+              giuong: localRoom.giuong,
+              phongTam: localRoom.phongTam,
+              moTa: localRoom.moTa,
+              giaTien: localRoom.giaTien,
+              mayGiat: localRoom.mayGiat,
+              banLa: localRoom.banLa,
+              tivi: localRoom.tivi,
+              dieuHoa: localRoom.dieuHoa,
+              wifi: localRoom.wifi,
+              bep: localRoom.bep,
+              doXe: localRoom.doXe,
+              hoBoi: localRoom.hoBoi,
+              banUi: localRoom.banUi,
+              maViTri: localRoom.maViTri,
+              hinhAnh: localRoom.hinhAnh,
+              bedroomLock: extra?.bedroomLock ?? profile.bedroomLock ?? null,
+              bookingMode: extra?.bookingMode ?? profile.bookingMode,
+              safetyAmenities: extra?.safetyAmenities ?? profile.safetyAmenities,
+              highlights: extra?.highlights ?? profile.highlights,
+              propertyCategory: extra?.propertyCategory ?? profile.propertyCategory,
+              roomAccessType: extra?.roomAccessType ?? profile.roomAccessType,
+              addressDetail: extra?.addressDetail ?? profile.addressDetail,
+              exactLocationOnMap: extra?.exactLocationOnMap ?? profile.exactLocationOnMap,
+            };
+          }
+          roomIdsToRemove.add(rId);
+          delete ownersMap[rId];
+          changed = true;
+        }
+      }
+
+      const filteredRoomIds = (profile.roomIds || []).filter((id) => !roomIdsToRemove.has(id));
+      if (filteredRoomIds.length !== (profile.roomIds || []).length) {
+        profile.roomIds = filteredRoomIds;
+        changed = true;
+      }
+      profilesMap[userId] = profile;
+    }
+
+    if (!changed) return false;
+
+    localStorage.setItem(
+      STORAGE_KEYS.HOST_LOCAL_ROOMS,
+      JSON.stringify(localRooms.filter((r) => !roomIdsToRemove.has(r.id))),
+    );
+    localStorage.setItem(STORAGE_KEYS.ROOM_OWNERS, JSON.stringify(ownersMap));
+    localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(profilesMap));
+    notifyHostProfilesChanged();
+    notifyHostContentChanged();
+    return true;
+  },
   getHiddenRoomIds(): number[] {
     return safeParseJson<number[]>(
       localStorage.getItem(STORAGE_KEYS.HIDDEN_ROOM_IDS),

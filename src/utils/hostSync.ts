@@ -1,5 +1,7 @@
+import { roomApi } from '../apis/roomApi';
 import { userApi } from '../apis/userApi';
-import type { HostApprovalStatus, HostProfile } from '../types/activity';
+import type { HostApprovalStatus, HostProfile, PendingHostRoom } from '../types/activity';
+import type { RoomPayload } from '../types/room';
 import type { User } from '../types/user';
 import { storage } from './storage';
 import {
@@ -24,6 +26,7 @@ const COMPACT_ROLE_PREFIX: Record<HostApprovalStatus, string> = {
 };
 
 const inFlightHostSyncIds = new Set<number>();
+const inFlightPendingRoomPublishIds = new Set<number>();
 
 const HOST_STATUS_BY_ROLE: Record<string, HostApprovalStatus> = {
   HOST_PENDING: 'pending',
@@ -45,10 +48,16 @@ export interface ParsedHostRoleMeta {
   hasPayload: boolean;
 }
 
-/** Checks whether a phone string is empty or a temporary Google placeholder (0900000000). */
+/** Checks whether a phone string is empty or an internal placeholder/display label. */
 export const isPlaceholderPhone = (phone?: string): boolean => {
-  const trimmed = (phone || '').trim();
-  return !trimmed || trimmed === '0900000000';
+  const normalized = (phone || '').trim().toLowerCase();
+  return (
+    !normalized ||
+    normalized === '0900000000' ||
+    normalized === 'chưa cập nhật sđt' ||
+    normalized === 'chưa cập nhật' ||
+    normalized === 'chờ cập nhật'
+  );
 };
 
 /** Formats phone number for Admin/Profile UI without exposing dummy 0900000000 placeholder. */
@@ -162,7 +171,7 @@ const buildSyncedHostProfile = (user: User, meta: ParsedHostRoleMeta): HostProfi
   userId: user.id,
   fullName: user.name?.trim() || `User #${user.id}`,
   email: user.email,
-  phone: isPlaceholderPhone(user.phone) ? 'Chưa cập nhật SĐT' : user.phone.trim(),
+  phone: isPlaceholderPhone(user.phone) ? '' : user.phone.trim(),
   identityNumber: meta.identityNumber || 'Chờ cập nhật CCCD',
   city: 'Hồ Chí Minh',
   propertyType: 'entire_home',
@@ -286,10 +295,11 @@ export const syncAllHostProfilesFromServer = async (
           !/^\d{9,12}$/.test(existing.identityNumber) && meta.identityNumber
             ? meta.identityNumber
             : existing.identityNumber;
-        const nextPhone =
-          isPlaceholderPhone(existing.phone) && !isPlaceholderPhone(u.phone)
-            ? u.phone.trim()
-            : existing.phone;
+        const sanitizedExistingPhone = isPlaceholderPhone(existing.phone)
+          ? ''
+          : existing.phone.trim();
+        const serverPhone = !isPlaceholderPhone(u.phone) ? u.phone.trim() : '';
+        const nextPhone = serverPhone || sanitizedExistingPhone;
 
         if (
           existing.status !== meta.status ||
@@ -321,7 +331,95 @@ export const syncAllHostProfilesFromServer = async (
     // Keep existing local profiles when server fetch fails
   }
 
+  storage.reclaimUnapprovedHostRooms();
   return storage.getAllHostProfiles();
+};
+
+export const toRoomPayloadFromPending = (
+  pending: PendingHostRoom,
+  fallbackLocationId = 1,
+): RoomPayload => ({
+  tenPhong: pending.tenPhong,
+  khach: pending.khach,
+  phongNgu: pending.phongNgu,
+  giuong: pending.giuong,
+  phongTam: pending.phongTam,
+  moTa: pending.moTa,
+  giaTien: pending.giaTien,
+  mayGiat: pending.mayGiat,
+  banLa: pending.banLa,
+  tivi: pending.tivi,
+  dieuHoa: pending.dieuHoa,
+  wifi: pending.wifi,
+  bep: pending.bep,
+  doXe: pending.doXe,
+  hoBoi: pending.hoBoi,
+  banUi: pending.banUi,
+  maViTri: pending.maViTri || fallbackLocationId,
+  hinhAnh: pending.hinhAnh,
+});
+
+/** Publishes a Host's onboarding proposed room once their Host account is approved. */
+export const publishPendingHostRoom = async (
+  profile: HostProfile,
+): Promise<{ roomId: number; hostProfile: HostProfile; roomTitle: string } | null> => {
+  if (profile.status !== 'approved' || !profile.pendingRoom) return null;
+  if (inFlightPendingRoomPublishIds.has(profile.userId)) return null;
+
+  inFlightPendingRoomPublishIds.add(profile.userId);
+  try {
+    const latestBefore = storage.getHostProfile(profile.userId) || profile;
+    const pending = latestBefore.pendingRoom;
+    if (latestBefore.status !== 'approved' || !pending) return null;
+
+    const payload = toRoomPayloadFromPending(pending, 1);
+    let savedRoomId: number | undefined;
+    try {
+      const created = await roomApi.create({ ...payload, id: 0 });
+      savedRoomId = created?.id;
+    } catch {
+      const localId = 900000 + (Date.now() % 99000);
+      savedRoomId = localId;
+      storage.saveLocalHostRoom({ ...payload, id: localId });
+    }
+
+    if (!savedRoomId) return null;
+
+    storage.saveRoomOwner({
+      roomId: savedRoomId,
+      ownerId: latestBefore.userId,
+      ownerName: latestBefore.fullName,
+      ownerRole: 'HOST',
+      ownerEmail: latestBefore.email,
+      createdAt: new Date().toISOString(),
+    });
+
+    storage.saveRoomExtraMeta({
+      roomId: savedRoomId,
+      propertyCategory: pending.propertyCategory || latestBefore.propertyCategory,
+      roomAccessType: pending.roomAccessType || latestBefore.roomAccessType,
+      addressDetail: pending.addressDetail || latestBefore.addressDetail,
+      exactLocationOnMap: pending.exactLocationOnMap ?? latestBefore.exactLocationOnMap,
+      bedroomLock: Boolean(pending.bedroomLock ?? latestBefore.bedroomLock),
+      bookingMode: pending.bookingMode || latestBefore.bookingMode,
+      safetyAmenities: pending.safetyAmenities || latestBefore.safetyAmenities,
+      highlights: pending.highlights || latestBefore.highlights,
+    });
+
+    const latestAfter = storage.getHostProfile(profile.userId) || latestBefore;
+    const nextRoomIds = latestAfter.roomIds.includes(savedRoomId)
+      ? latestAfter.roomIds
+      : [savedRoomId, ...latestAfter.roomIds];
+    const updatedProfile: HostProfile = {
+      ...latestAfter,
+      roomIds: nextRoomIds,
+      pendingRoom: undefined,
+    };
+    storage.saveHostProfile(updatedProfile);
+    return { roomId: savedRoomId, hostProfile: updatedProfile, roomTitle: pending.tenPhong };
+  } finally {
+    inFlightPendingRoomPublishIds.delete(profile.userId);
+  }
 };
 
 /** Syncs the currently signed-in user's Host status from CyberSoft API (e.g. after Admin approval on another browser). */
@@ -379,22 +477,43 @@ export const syncMyHostProfileFromServer = async (
       return { hostProfile: synced, updatedUser: mergedUser };
     }
 
-    // Backfill bank/CCCD onto server if local browser has real bank/CCCD and server role didn't encode it yet
+    const localHasRealBank = isValidBankAccount(localProfile.bankAccount);
+    const localHasRealIdentity = /^\d{9,12}$/.test(localProfile.identityNumber);
+    const serverPhone = !isPlaceholderPhone(freshUser.phone) ? freshUser.phone.trim() : '';
+    const localPhone = !isPlaceholderPhone(localProfile.phone) ? localProfile.phone.trim() : '';
+
+    // Backfill bank/CCCD/real phone onto server if local browser holds real values missing on server
     if (
-      !meta.hasPayload &&
-      (isValidBankAccount(localProfile.bankAccount) || /^\d{9,12}$/.test(localProfile.identityNumber))
+      (!meta.hasPayload && (localHasRealBank || localHasRealIdentity)) ||
+      (!serverPhone && Boolean(localPhone))
     ) {
       const pushed = await syncHostRoleToServer(freshUser, serverStatus, localProfile);
       if (pushed) {
         const updated: HostProfile = {
           ...localProfile,
+          phone: localPhone || serverPhone,
           status: serverStatus,
           syncedToServer: true,
         };
         storage.saveHostProfile(updated);
+        if (serverStatus === 'approved' && updated.pendingRoom) {
+          const published = await publishPendingHostRoom(updated);
+          if (published) {
+            return {
+              hostProfile: published.hostProfile,
+              updatedUser:
+                pushed.role !== user.role || pushed.phone !== user.phone
+                  ? { ...user, role: pushed.role, phone: pushed.phone }
+                  : mergedUser,
+            };
+          }
+        }
         return {
           hostProfile: updated,
-          updatedUser: pushed.role !== user.role ? { ...user, role: pushed.role } : mergedUser,
+          updatedUser:
+            pushed.role !== user.role || pushed.phone !== user.phone
+              ? { ...user, role: pushed.role, phone: pushed.phone }
+              : mergedUser,
         };
       }
     }
@@ -411,15 +530,18 @@ export const syncMyHostProfileFromServer = async (
       !/^\d{9,12}$/.test(localProfile.identityNumber) && meta.identityNumber
         ? meta.identityNumber
         : localProfile.identityNumber;
+    const nextPhone = serverPhone || localPhone;
 
     if (
       localProfile.status !== serverStatus ||
       !localProfile.syncedToServer ||
       nextBankAccount !== localProfile.bankAccount ||
-      nextIdentity !== localProfile.identityNumber
+      nextIdentity !== localProfile.identityNumber ||
+      nextPhone !== localProfile.phone
     ) {
       const updated: HostProfile = {
         ...localProfile,
+        phone: nextPhone,
         bankName: nextBankName,
         bankAccount: nextBankAccount,
         identityNumber: nextIdentity,
@@ -432,7 +554,20 @@ export const syncMyHostProfileFromServer = async (
         syncedToServer: true,
       };
       storage.saveHostProfile(updated);
+      if (serverStatus === 'approved' && updated.pendingRoom) {
+        const published = await publishPendingHostRoom(updated);
+        if (published) {
+          return { hostProfile: published.hostProfile, updatedUser: mergedUser };
+        }
+      }
       return { hostProfile: updated, updatedUser: mergedUser };
+    }
+
+    if (serverStatus === 'approved' && localProfile.pendingRoom) {
+      const published = await publishPendingHostRoom(localProfile);
+      if (published) {
+        return { hostProfile: published.hostProfile, updatedUser: mergedUser };
+      }
     }
 
     return { hostProfile: localProfile, updatedUser: mergedUser };

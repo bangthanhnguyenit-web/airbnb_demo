@@ -12,6 +12,7 @@ import {
   EyeOff,
   FileText,
   Pencil,
+  Phone,
   Plus,
   QrCode,
   ShieldAlert,
@@ -40,7 +41,7 @@ import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
 import { updateStoredUser } from '../store/authSlice';
-import type { ActivityItem, ActivityKind, HostPost } from '../types/activity';
+import type { ActivityItem, ActivityKind, HostPost, HostProfile } from '../types/activity';
 import type { BookingApprovalStatus, BookingItem } from '../types/booking';
 import type { LocationItem } from '../types/location';
 import type { RoomItem, RoomPayload } from '../types/room';
@@ -48,9 +49,12 @@ import type { User } from '../types/user';
 import { AMENITIES_META } from '../utils/amenities';
 import { formatDateDisplay, formatPrice, getErrorMessage } from '../utils/format';
 import {
+  isPlaceholderPhone,
   parseHostStatusFromRole,
+  publishPendingHostRoom,
   syncHostRoleToServer,
   syncMyHostProfileFromServer,
+  toRoomPayloadFromPending,
 } from '../utils/hostSync';
 import {
   HOST_CONTENT_CHANGED_EVENT,
@@ -127,12 +131,15 @@ export function HostingDashboardPage() {
   const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
   const [roomForm, setRoomForm] = useState<RoomPayload>(EMPTY_ROOM_FORM);
   const [submittingRoom, setSubmittingRoom] = useState(false);
+  const [publishingPendingRoom, setPublishingPendingRoom] = useState(false);
 
   const [bankModalOpen, setBankModalOpen] = useState(false);
   const [bankForm, setBankForm] = useState({
     bankName: hostProfile?.bankName || 'Vietcombank',
     bankAccount: hostProfile?.bankAccount || '',
   });
+  const [quickPhone, setQuickPhone] = useState('');
+  const [savingQuickPhone, setSavingQuickPhone] = useState(false);
 
   const [postModalOpen, setPostModalOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<HostPost | null>(null);
@@ -149,6 +156,12 @@ export function HostingDashboardPage() {
   const isAdmin = user?.role?.toUpperCase() === 'ADMIN';
   const effectiveStatus = hostProfile?.status || parseHostStatusFromRole(user?.role);
   const isHostAuthorized = Boolean(!isAdmin && effectiveStatus === 'approved');
+  const resolvedHostPhone = !isPlaceholderPhone(hostProfile?.phone)
+    ? hostProfile!.phone.trim()
+    : !isPlaceholderPhone(user?.phone)
+      ? user!.phone.trim()
+      : '';
+  const needsPhoneUpdate = Boolean(user && !isAdmin && !resolvedHostPhone);
 
   useEffect(() => {
     const current = userRef.current;
@@ -219,6 +232,45 @@ export function HostingDashboardPage() {
       });
     }
     toast.success('Đã cập nhật tài khoản nhận tiền & mã VietQR!');
+  };
+
+  const handleSaveQuickPhone = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const cleanPhone = quickPhone.replace(/[\s.-]/g, '').trim();
+    if (!cleanPhone || cleanPhone === '0900000000' || !/^(0|\+84)\d{8,10}$/.test(cleanPhone)) {
+      toast.error('Vui lòng nhập SĐT Việt Nam hợp lệ (VD: 0912345678)');
+      return;
+    }
+
+    try {
+      setSavingQuickPhone(true);
+      const nextProfile: HostProfile | undefined = hostProfile
+        ? { ...hostProfile, phone: cleanPhone, syncedToServer: true }
+        : undefined;
+      if (nextProfile) {
+        storage.saveHostProfile(nextProfile);
+        setHostProfile(nextProfile);
+      }
+
+      const syncedUser = await syncHostRoleToServer(
+        user,
+        nextProfile?.status || effectiveStatus || 'approved',
+        nextProfile ? nextProfile : { phone: cleanPhone },
+      );
+
+      dispatch(
+        updateStoredUser({
+          ...user,
+          phone: syncedUser?.phone && !isPlaceholderPhone(syncedUser.phone) ? syncedUser.phone : cleanPhone,
+          role: syncedUser?.role || user.role,
+        }),
+      );
+      setQuickPhone('');
+      toast.success('Đã cập nhật số điện thoại Host & đồng bộ lên Admin!');
+    } finally {
+      setSavingQuickPhone(false);
+    }
   };
 
   const loadData = useCallback(async () => {
@@ -374,6 +426,77 @@ export function HostingDashboardPage() {
     setRoomModalOpen(true);
   };
 
+  const openCreateRoomFromPending = () => {
+    if (!hostProfile?.pendingRoom) return;
+    setEditingRoom(null);
+    setRoomForm(toRoomPayloadFromPending(hostProfile.pendingRoom, locations[0]?.id || 1));
+    setRoomModalOpen(true);
+  };
+
+  const publishRoomPayload = async (payload: RoomPayload) => {
+    if (!user) return;
+    let savedRoomId: number | undefined;
+    try {
+      const created = await roomApi.create({ ...payload, id: 0 });
+      savedRoomId = created.id;
+    } catch {
+      const localId = 900000 + (Date.now() % 99000);
+      savedRoomId = localId;
+      storage.saveLocalHostRoom({ ...payload, id: localId });
+    }
+    if (savedRoomId) {
+      storage.saveRoomOwner({
+        roomId: savedRoomId,
+        ownerId: user.id,
+        ownerName: hostProfile?.fullName || user.name,
+        ownerRole: isAdmin ? 'ADMIN' : 'HOST',
+        ownerEmail: user.email,
+        createdAt: new Date().toISOString(),
+      });
+      if (hostProfile?.pendingRoom) {
+        storage.saveRoomExtraMeta({
+          roomId: savedRoomId,
+          propertyCategory: hostProfile.pendingRoom.propertyCategory || hostProfile.propertyCategory,
+          roomAccessType: hostProfile.pendingRoom.roomAccessType || hostProfile.roomAccessType,
+          addressDetail: hostProfile.pendingRoom.addressDetail || hostProfile.addressDetail,
+          exactLocationOnMap:
+            hostProfile.pendingRoom.exactLocationOnMap ?? hostProfile.exactLocationOnMap,
+          bedroomLock: Boolean(hostProfile.pendingRoom.bedroomLock ?? hostProfile.bedroomLock),
+          bookingMode: hostProfile.pendingRoom.bookingMode || hostProfile.bookingMode,
+          safetyAmenities: hostProfile.pendingRoom.safetyAmenities || hostProfile.safetyAmenities,
+          highlights: hostProfile.pendingRoom.highlights || hostProfile.highlights,
+        });
+      }
+    }
+    if (hostProfile && savedRoomId) {
+      const nextRoomIds = hostProfile.roomIds.includes(savedRoomId)
+        ? hostProfile.roomIds
+        : [savedRoomId, ...hostProfile.roomIds];
+      const updatedProfile: HostProfile = {
+        ...hostProfile,
+        roomIds: nextRoomIds,
+        pendingRoom: undefined,
+      };
+      storage.saveHostProfile(updatedProfile);
+      setHostProfile(updatedProfile);
+    }
+  };
+
+  const handlePublishPendingRoom = async () => {
+    if (!hostProfile?.pendingRoom || !user) return;
+    try {
+      setPublishingPendingRoom(true);
+      const published = await publishPendingHostRoom(hostProfile);
+      if (published) {
+        setHostProfile(published.hostProfile);
+        toast.success(`Đã đăng phòng "${published.roomTitle}" lên hệ thống!`);
+        void loadData();
+      }
+    } finally {
+      setPublishingPendingRoom(false);
+    }
+  };
+
   const openEditRoom = (room: RoomItem) => {
     setEditingRoom(room);
     setRoomForm({ ...room });
@@ -385,7 +508,6 @@ export function HostingDashboardPage() {
     if (!user) return;
     try {
       setSubmittingRoom(true);
-      let savedRoomId = editingRoom?.id;
 
       if (editingRoom) {
         if (storage.getLocalHostRooms().some((r) => r.id === editingRoom.id)) {
@@ -399,32 +521,7 @@ export function HostingDashboardPage() {
         }
         toast.success('Đã cập nhật phòng cho thuê');
       } else {
-        try {
-          const created = await roomApi.create({ ...roomForm, id: 0 });
-          savedRoomId = created.id;
-        } catch {
-          const localId = 900000 + (Date.now() % 99000);
-          savedRoomId = localId;
-          storage.saveLocalHostRoom({ ...roomForm, id: localId });
-        }
-        if (savedRoomId) {
-          storage.saveRoomOwner({
-            roomId: savedRoomId,
-            ownerId: user.id,
-            ownerName: hostProfile?.fullName || user.name,
-            ownerRole: isAdmin ? 'ADMIN' : 'HOST',
-            ownerEmail: user.email,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        if (hostProfile && savedRoomId && !hostProfile.roomIds.includes(savedRoomId)) {
-          const updatedProfile = {
-            ...hostProfile,
-            roomIds: [savedRoomId, ...hostProfile.roomIds],
-          };
-          storage.saveHostProfile(updatedProfile);
-          setHostProfile(updatedProfile);
-        }
+        await publishRoomPayload(roomForm);
         toast.success('Đã đăng bài cho thuê phòng mới thành công!');
       }
 
@@ -625,6 +722,41 @@ export function HostingDashboardPage() {
         </div>
       </div>
 
+      {/* Missing Phone Sync Notice */}
+      {needsPhoneUpdate && (
+        <form
+          onSubmit={(e) => void handleSaveQuickPhone(e)}
+          className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-2.5 text-xs text-amber-950">
+            <Phone className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <p className="font-bold">Hồ sơ Host chưa có số điện thoại liên hệ</p>
+              <p className="mt-0.5 text-amber-800">
+                Nhập SĐT thật của bạn để đồng bộ ngay lên Admin và giúp khách đặt phòng dễ liên hệ.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="tel"
+              required
+              value={quickPhone}
+              onChange={(e) => setQuickPhone(e.target.value)}
+              placeholder="0912345678"
+              className="w-40 rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-neutral-900 focus:border-[#FF385C] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={savingQuickPhone}
+              className="shrink-0 rounded-xl bg-neutral-900 px-4 py-2 text-xs font-bold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+            >
+              {savingQuickPhone ? 'Đang lưu...' : 'Cập nhật SĐT'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Host Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
@@ -696,7 +828,47 @@ export function HostingDashboardPage() {
 
       {/* Tab 1: Rooms */}
       {activeTab === 'rooms' && (
-        <div>
+        <div className="space-y-5">
+          {hostProfile?.pendingRoom && (
+            <div className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-3.5">
+                <ImageWithFallback
+                  src={hostProfile.pendingRoom.hinhAnh}
+                  alt={hostProfile.pendingRoom.tenPhong}
+                  className="h-14 w-20 shrink-0 rounded-xl object-cover"
+                />
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-emerald-950">
+                    Hồ sơ Host đã được duyệt — Sẵn sàng đăng chỗ ở đã khai báo:
+                  </p>
+                  <p className="mt-0.5 truncate text-sm font-extrabold text-neutral-900">
+                    {hostProfile.pendingRoom.tenPhong}
+                  </p>
+                  <p className="text-emerald-800">
+                    {formatPrice(hostProfile.pendingRoom.giaTien, currency)}/đêm ·{' '}
+                    {hostProfile.pendingRoom.khach} khách · {hostProfile.pendingRoom.phongNgu} PN
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openCreateRoomFromPending}
+                  className="rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  Chỉnh sửa trước khi đăng
+                </button>
+                <button
+                  type="button"
+                  disabled={publishingPendingRoom}
+                  onClick={() => void handlePublishPendingRoom()}
+                  className="rounded-xl bg-[#FF385C] px-4 py-2 text-xs font-bold text-white hover:bg-[#E31C5F] disabled:opacity-50"
+                >
+                  {publishingPendingRoom ? 'Đang đăng...' : 'Đăng phòng này ngay'}
+                </button>
+              </div>
+            </div>
+          )}
           {loading ? (
             <div className="h-40 animate-pulse rounded-2xl bg-neutral-200" />
           ) : rooms.length === 0 ? (

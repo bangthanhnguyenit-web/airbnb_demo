@@ -1024,16 +1024,21 @@ export function HostOnboardingWizard({
                 </p>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl bg-neutral-50 p-3.5 text-sm font-semibold text-neutral-900">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-neutral-50 p-3.5 text-sm font-semibold text-neutral-900">
                 <input
                   type="checkbox"
                   checked={createFirstRoom}
                   onChange={(e) =>
                     onChangeDraft((p) => ({ ...p, createFirstRoom: e.target.checked }))
                   }
-                  className="accent-[#FF385C]"
+                  className="mt-1 accent-[#FF385C]"
                 />
-                Đăng tải chỗ ở đầu tiên này kèm theo hồ sơ đăng ký Host
+                <span>
+                  Khai báo sẵn chỗ ở dự kiến để Admin xét duyệt
+                  <span className="mt-0.5 block text-xs font-normal text-neutral-500">
+                    Chỗ ở chỉ có thể đăng lên hệ thống sau khi Admin phê duyệt hồ sơ Host.
+                  </span>
+                </span>
               </label>
 
               {createFirstRoom && (

@@ -71,13 +71,22 @@ export function AdminRoomsPage() {
   const loadRooms = useCallback(async () => {
     try {
       setLoading(true);
+      storage.reclaimUnapprovedHostRooms();
       setHiddenIds(storage.getHiddenRoomIds());
+
+      const isBlockedUnapprovedHostRoom = (roomId: number) => {
+        const owner = storage.getRoomOwner(roomId);
+        if (owner.ownerRole !== 'HOST' || !owner.ownerId) return false;
+        const hp = storage.getHostProfile(owner.ownerId);
+        return hp?.status === 'pending' || hp?.status === 'rejected';
+      };
 
       if (ownerFilter !== 'all') {
         const all = await roomApi.getAll(true);
         const filtered = all.filter((r) => {
           const owner = storage.getRoomOwner(r.id);
           if (owner.ownerRole !== ownerFilter) return false;
+          if (isBlockedUnapprovedHostRoom(r.id)) return false;
           if (
             debouncedKeyword.trim() &&
             !matchesVietnameseKeyword(`${r.tenPhong} ${owner.ownerName}`, debouncedKeyword)
@@ -96,8 +105,10 @@ export function AdminRoomsPage() {
           keyword: debouncedKeyword || undefined,
           includeHidden: true,
         });
-        setRooms(res.data || []);
-        setTotalRow(res.totalRow || 0);
+        const cleanData = (res.data || []).filter((r) => !isBlockedUnapprovedHostRoom(r.id));
+        const removedCount = (res.data || []).length - cleanData.length;
+        setRooms(cleanData);
+        setTotalRow(Math.max(0, (res.totalRow || 0) - removedCount));
       }
     } catch (error) {
       toast.error(getErrorMessage(error, 'Không thể tải danh sách phòng'));
@@ -326,9 +337,11 @@ export function AdminRoomsPage() {
                           </span>
                         ) : hostPendingApproval ? (
                           <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700">
-                            {ownerHostProfile?.status === 'pending' || !ownerHostProfile
-                              ? 'Chờ Host duyệt'
-                              : 'Host khóa / từ chối'}
+                            {ownerHostProfile?.status === 'rejected'
+                              ? 'Host bị từ chối'
+                              : ownerHostProfile?.status === 'suspended'
+                                ? 'Host tạm khóa'
+                                : 'Chờ Host duyệt'}
                           </span>
                         ) : (
                           <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">

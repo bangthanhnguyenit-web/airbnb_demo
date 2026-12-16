@@ -29,7 +29,7 @@ import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
 import { updateStoredUser } from '../store/authSlice';
-import type { HostProfile } from '../types/activity';
+import type { HostProfile, PendingHostRoom } from '../types/activity';
 import type { LocationItem } from '../types/location';
 import type { User } from '../types/user';
 import { formatDateDisplay, formatDateTimeDisplay, formatPrice } from '../utils/format';
@@ -284,7 +284,7 @@ export function BecomeHostPage() {
     try {
       setSubmitting(true);
       const createdRoomIds: number[] = hostProfile?.roomIds ? [...hostProfile.roomIds] : [];
-      let firstCreatedRoomId: number | undefined;
+      let pendingRoom: PendingHostRoom | undefined;
 
       if (createFirstRoom) {
         const roomPayload = {
@@ -303,6 +303,7 @@ export function BecomeHostPage() {
         };
 
         if (isAdmin) {
+          let firstCreatedRoomId: number | undefined;
           try {
             const createdRoom = await roomApi.create({ ...roomPayload, id: 0 });
             if (createdRoom?.id) {
@@ -331,33 +332,33 @@ export function BecomeHostPage() {
             });
             createdRoomIds.push(localId);
           }
-        } else {
-          const localId = 900000 + (Date.now() % 99000);
-          firstCreatedRoomId = localId;
-          storage.saveLocalHostRoom({ ...roomPayload, id: localId });
-          storage.saveRoomOwner({
-            roomId: localId,
-            ownerId: user.id,
-            ownerName: hostForm.fullName.trim() || user.name,
-            ownerRole: 'HOST',
-            ownerEmail: user.email,
-            createdAt: new Date().toISOString(),
-          });
-          createdRoomIds.push(localId);
-        }
 
-        if (firstCreatedRoomId) {
-          storage.saveRoomExtraMeta({
-            roomId: firstCreatedRoomId,
+          if (firstCreatedRoomId) {
+            storage.saveRoomExtraMeta({
+              roomId: firstCreatedRoomId,
+              propertyCategory: hostForm.propertyCategory,
+              roomAccessType: hostForm.roomAccessType,
+              addressDetail,
+              exactLocationOnMap: addressForm.exactLocationOnMap,
+              bedroomLock: Boolean(roomForm.bedroomLock),
+              bookingMode: roomForm.bookingMode,
+              safetyAmenities: roomForm.safetyAmenities,
+              highlights: roomForm.highlights,
+            });
+          }
+        } else {
+          // Non-admin Hosts must be approved by Admin first; hold room details as pending proposal rather than publishing early.
+          pendingRoom = {
+            ...roomPayload,
+            bedroomLock: roomForm.bedroomLock,
+            bookingMode: roomForm.bookingMode,
+            safetyAmenities: roomForm.safetyAmenities,
+            highlights: roomForm.highlights,
             propertyCategory: hostForm.propertyCategory,
             roomAccessType: hostForm.roomAccessType,
             addressDetail,
             exactLocationOnMap: addressForm.exactLocationOnMap,
-            bedroomLock: Boolean(roomForm.bedroomLock),
-            bookingMode: roomForm.bookingMode,
-            safetyAmenities: roomForm.safetyAmenities,
-            highlights: roomForm.highlights,
-          });
+          };
         }
       }
 
@@ -377,6 +378,7 @@ export function BecomeHostPage() {
         bookingMode: roomForm.bookingMode,
         safetyAmenities: roomForm.safetyAmenities,
         highlights: roomForm.highlights,
+        pendingRoom,
         bankName: hostForm.bankName,
         bankAccount: sanitizeBankAccountInput(hostForm.bankAccount),
         bio: hostForm.bio.trim(),
@@ -386,21 +388,25 @@ export function BecomeHostPage() {
       };
 
       storage.saveHostProfile(newProfile);
+      storage.reclaimUnapprovedHostRooms(user.id);
       storage.clearHostOnboardingDraft(user.id);
-      setHostProfile(newProfile);
+      setHostProfile(storage.getHostProfile(user.id) || newProfile);
       setResubmitMode(false);
 
       if (!isAdmin) {
         const syncedUser = await syncHostRoleToServer(user, newProfile.status, newProfile);
         if (syncedUser) {
-          const syncedProfile: HostProfile = { ...newProfile, syncedToServer: true };
+          const syncedProfile: HostProfile = {
+            ...(storage.getHostProfile(user.id) || newProfile),
+            syncedToServer: true,
+          };
           storage.saveHostProfile(syncedProfile);
           setHostProfile(syncedProfile);
           dispatch(
             updateStoredUser({
               ...user,
-              name: newProfile.fullName || user.name,
-              phone: newProfile.phone,
+              name: syncedProfile.fullName || user.name,
+              phone: syncedProfile.phone,
               role: syncedUser.role,
             }),
           );
@@ -415,7 +421,7 @@ export function BecomeHostPage() {
         isAdmin
           ? 'Đã kích hoạt quyền Host!'
           : createFirstRoom
-            ? 'Đã gửi hồ sơ Host! Phòng của bạn sẽ hiển thị công khai sau khi Admin phê duyệt.'
+            ? 'Đã gửi hồ sơ Host kèm thông tin chỗ ở dự kiến! Sau khi Admin duyệt, bạn mới có thể đăng phòng.'
             : 'Đã gửi hồ sơ đăng ký Host & đồng bộ lên Admin chờ phê duyệt.',
       );
     } finally {

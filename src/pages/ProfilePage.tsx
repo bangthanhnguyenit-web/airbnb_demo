@@ -38,7 +38,7 @@ import {
   formatPrice,
   getErrorMessage,
 } from '../utils/format';
-import { formatPhoneDisplay, formatUserRoleLabel } from '../utils/hostSync';
+import { formatPhoneDisplay, formatUserRoleLabel, isPlaceholderPhone } from '../utils/hostSync';
 import { storage } from '../utils/storage';
 
 type TripTab = 'all' | 'upcoming' | 'past' | 'activities';
@@ -116,7 +116,7 @@ export function ProfilePage() {
     setEditForm({
       name: user.name || '',
       email: user.email || '',
-      phone: user.phone || '',
+      phone: isPlaceholderPhone(user.phone) ? '' : user.phone,
       birthday: formatDateInput(user.birthday),
       gender: user.gender ?? true,
     });
@@ -163,6 +163,16 @@ export function ProfilePage() {
         role: user.role || 'USER',
       });
       dispatch(updateStoredUser(updated));
+      const existingHostProfile = storage.getHostProfile(user.id);
+      if (existingHostProfile) {
+        storage.saveHostProfile({
+          ...existingHostProfile,
+          fullName: updated.name || existingHostProfile.fullName,
+          email: updated.email || existingHostProfile.email,
+          phone: isPlaceholderPhone(updated.phone) ? '' : updated.phone.trim(),
+          syncedToServer: true,
+        });
+      }
       toast.success('Đã cập nhật thông tin cá nhân');
       setEditModalOpen(false);
     } catch (error) {
