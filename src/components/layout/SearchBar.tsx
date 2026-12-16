@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import dayjs from 'dayjs';
 import { Compass, MapPin, Minus, Plus, Search, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
 import { useAppSelector } from '../../hooks/useAppSelector';
-import { formatShortDateVi } from '../../utils/format';
+import { formatLocationSubtitle, formatShortDateVi } from '../../utils/format';
 import { matchesVietnameseKeyword } from '../../utils/vietnamese';
 
 type ActivePanel = 'location' | 'dates' | 'guests' | null;
@@ -197,7 +198,7 @@ export function SearchBar() {
                         {loc.tenViTri}
                       </p>
                       <p className="truncate text-xs text-neutral-500">
-                        {loc.tinhThanh}, {loc.quocGia}
+                        {formatLocationSubtitle(loc.tinhThanh, loc.quocGia)}
                       </p>
                     </div>
                   </button>
@@ -401,8 +402,9 @@ export function SearchBar() {
       </form>
 
       {/* Mobile Full-Screen Search Drawer */}
-      {mobileModalOpen && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-neutral-100 p-4 md:hidden">
+      {mobileModalOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex flex-col bg-neutral-100 p-4 md:hidden">
           <div className="mb-4 flex items-center justify-between">
             <button
               type="button"
@@ -514,8 +516,9 @@ export function SearchBar() {
               <Search className="h-4 w-4" /> Tìm kiếm
             </button>
           </form>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </>
   );
 }

@@ -42,6 +42,9 @@ export function AppRouter() {
         element={<AuthPage initialMode="register" audience="admin" />}
       />
 
+      {/* Standalone Host Onboarding Page (no shared MainLayout Header/Footer) */}
+      <Route path={ROUTES.BECOME_HOST} element={<BecomeHostPage />} />
+
       <Route element={<MainLayout />}>
         <Route path={ROUTES.HOME} element={<HomePage />} />
         <Route path={ROUTES.ROOMS} element={<RoomListPage />} />
@@ -51,7 +54,6 @@ export function AppRouter() {
         <Route path={ROUTES.WISHLIST} element={<WishlistPage />} />
         <Route path={ROUTES.EXPERIENCES} element={<ExperiencesPage />} />
         <Route path={ROUTES.SERVICES} element={<ServicesPage />} />
-        <Route path={ROUTES.BECOME_HOST} element={<BecomeHostPage />} />
         <Route
           path={ROUTES.HOSTING}
           element={

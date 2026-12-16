@@ -1,4 +1,16 @@
 export type HostApprovalStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type RoomAccessType = 'entire_home' | 'private_room' | 'shared_room';
+export type BookingMode = 'instant' | 'approve';
+
+export interface HostAddressDetail {
+  country: string;
+  street: string;
+  ward: string;
+  district: string;
+  city: string;
+  postalCode: string;
+  fullAddress: string;
+}
 
 export interface HostProfile {
   userId: number;
@@ -8,6 +20,14 @@ export interface HostProfile {
   identityNumber: string;
   city: string;
   propertyType: 'entire_home' | 'private_room' | 'villa' | 'apartment';
+  propertyCategory?: string;
+  roomAccessType?: RoomAccessType;
+  addressDetail?: HostAddressDetail;
+  exactLocationOnMap?: boolean;
+  bedroomLock?: boolean;
+  bookingMode?: BookingMode;
+  safetyAmenities?: string[];
+  highlights?: string[];
   bankName: string;
   bankAccount: string;
   bio: string;
@@ -16,6 +36,26 @@ export interface HostProfile {
   rejectionReason?: string;
   reviewedAt?: string;
   registeredAt: string;
+  syncedToServer?: boolean;
+}
+
+export interface RoomExtraMeta {
+  roomId: number;
+  propertyCategory?: string;
+  roomAccessType?: RoomAccessType;
+  addressDetail?: HostAddressDetail;
+  exactLocationOnMap?: boolean;
+  bedroomLock?: boolean;
+  bookingMode?: BookingMode;
+  safetyAmenities?: string[];
+  highlights?: string[];
+}
+
+export interface GoogleAccountHint {
+  email: string;
+  name: string;
+  avatar?: string;
+  linkedAt: string;
 }
 
 export interface HostPost {
@@ -70,6 +110,8 @@ export interface ActivityItem {
   badge?: string;
   highlights: string[];
   packages?: ActivityPackage[];
+  hostUserId?: number;
+  status?: 'published' | 'hidden';
 }
 
 export interface ActivityBooking {

@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import type { CurrencyCode } from '../store/currencySlice';
 
-const USD_TO_VND_RATE = 25000;
+export const USD_TO_VND_RATE = 25000;
 
 export const formatCurrencyUsd = (amount: number): string => {
   if (!Number.isFinite(amount)) return '$0';
@@ -25,6 +25,12 @@ export const formatDateDisplay = (dateStr?: string): string => {
   if (!dateStr) return 'Chưa cập nhật';
   const parsed = dayjs(dateStr);
   return parsed.isValid() ? parsed.format('DD/MM/YYYY') : dateStr;
+};
+
+export const formatDateTimeDisplay = (dateInput?: string | Date): string => {
+  if (!dateInput) return 'Chưa cập nhật';
+  const parsed = dayjs(dateInput);
+  return parsed.isValid() ? parsed.format('DD/MM/YYYY HH:mm') : String(dateInput);
 };
 
 export const formatShortDateVi = (dateStr?: string): string => {
@@ -73,4 +79,20 @@ export const getErrorMessage = (error: unknown, fallback = 'Đã xảy ra lỗi,
     );
   }
   return fallback;
+};
+
+const PLACEHOLDER_VALUES = new Set(['string', 'null', 'undefined']);
+
+/** Returns true if a string is empty or matches Swagger's default placeholder text. */
+export const isPlaceholderText = (value?: string | null): boolean => {
+  const normalized = (value || '').trim().toLowerCase();
+  return !normalized || PLACEHOLDER_VALUES.has(normalized);
+};
+
+/** Formats "province, country" while omitting empty or Swagger placeholder parts. */
+export const formatLocationSubtitle = (province?: string, country?: string): string => {
+  const parts = [province, country]
+    .map((part) => (part || '').trim())
+    .filter((part) => !isPlaceholderText(part));
+  return parts.join(', ');
 };

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BedDouble,
@@ -14,12 +14,15 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { BackToTopButton } from '../components/common/BackToTopButton';
+import { CurrencySwitch } from '../components/common/CurrencySwitch';
 import { LogoutConfirmModal } from '../components/common/LogoutConfirmModal';
 import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
 import { logout } from '../store/authSlice';
-import { storage } from '../utils/storage';
+import { syncAllHostProfilesFromServer } from '../utils/hostSync';
+import { HOST_PROFILES_CHANGED_EVENT, storage } from '../utils/storage';
 
 const ADMIN_NAV_GROUPS = [
   {
@@ -50,10 +53,32 @@ export function AdminLayout() {
   const user = useAppSelector((state) => state.auth.user);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const [pendingHostsCount, setPendingHostsCount] = useState(
+    () => storage.getAllHostProfiles().filter((p) => p.status === 'pending').length,
+  );
 
-  const pendingHostsCount = storage
-    .getAllHostProfiles()
-    .filter((p) => p.status === 'pending').length;
+  useEffect(() => {
+    const syncLocal = () => {
+      setPendingHostsCount(
+        storage.getAllHostProfiles().filter((p) => p.status === 'pending').length,
+      );
+    };
+    const syncServer = () => {
+      void syncAllHostProfilesFromServer(false).then((list) => {
+        setPendingHostsCount(list.filter((p) => p.status === 'pending').length);
+      });
+    };
+
+    syncServer();
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocal);
+    window.addEventListener('storage', syncLocal);
+    window.addEventListener('focus', syncServer);
+    return () => {
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocal);
+      window.removeEventListener('storage', syncLocal);
+      window.removeEventListener('focus', syncServer);
+    };
+  }, []);
 
   const handleConfirmLogout = () => {
     dispatch(logout());
@@ -163,7 +188,8 @@ export function AdminLayout() {
           <div className="text-sm font-medium text-neutral-500">
             Hệ thống quản lý dữ liệu Airbnb CyberSoft
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
+            <CurrencySwitch compact />
             <span className="hidden text-sm font-semibold text-neutral-800 sm:inline">
               {user?.name || 'Admin'}
             </span>
@@ -183,6 +209,7 @@ export function AdminLayout() {
         onCancel={() => setLogoutModalOpen(false)}
         onConfirm={handleConfirmLogout}
       />
+      <BackToTopButton />
     </div>
   );
 }

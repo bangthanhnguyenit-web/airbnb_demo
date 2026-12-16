@@ -1,3 +1,5 @@
+export type BookingApprovalStatus = 'pending' | 'confirmed';
+
 export interface BookingItem {
   id: number;
   maPhong: number;
@@ -17,7 +19,7 @@ export interface BookingPayload {
 }
 
 export type PaymentMethod = 'card' | 'momo' | 'bank' | 'cash';
-export type PaymentSchedule = 'full' | 'partial';
+export type PaymentSchedule = 'full' | 'partial' | 'deposit10';
 
 export interface PaymentReceipt {
   bookingId: number;
@@ -35,6 +37,7 @@ export interface PaymentReceipt {
   cleaningFeeUsd: number;
   serviceFeeUsd: number;
   discountUsd: number;
+  taxUsd?: number;
   totalUsd: number;
   paidNowUsd: number;
   remainingUsd: number;

@@ -26,6 +26,7 @@ import { ImageWithFallback } from '../components/common/ImageWithFallback';
 import { AmenityBadge } from '../components/room/AmenityBadge';
 import { BookingCard } from '../components/room/BookingCard';
 import { CommentSection } from '../components/room/CommentSection';
+import { ROOM_ACCESS_LABELS } from '../constants/hostOnboarding';
 import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
@@ -150,9 +151,15 @@ export function RoomDetailPage() {
 
   const amenities = getRoomAmenities(room);
   const roomOwner = storage.getRoomOwner(room.id);
+  const roomExtra = storage.getRoomExtraMeta(room.id);
   const locationDisplay = location
     ? `${location.tenViTri}, ${location.tinhThanh}, ${location.quocGia}`
     : `Việt Nam`;
+  const mapSearchQuery = roomExtra?.addressDetail?.fullAddress
+    ? roomExtra.exactLocationOnMap
+      ? roomExtra.addressDetail.fullAddress
+      : `${roomExtra.addressDetail.district || ''} ${roomExtra.addressDetail.city || locationDisplay}`.trim()
+    : locationDisplay;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
@@ -280,11 +287,40 @@ export function RoomDetailPage() {
                     : roomOwner.ownerRole === 'ADMIN'
                       ? 'Quản trị viên hệ thống'
                       : 'Chủ nhà đối tác CyberSoft'}
+                  {roomExtra?.propertyCategory ? ` · ${roomExtra.propertyCategory}` : ''}
+                  {roomExtra?.roomAccessType
+                    ? ` · ${ROOM_ACCESS_LABELS[roomExtra.roomAccessType]}`
+                    : ''}
                 </p>
               </div>
             </div>
             <UserCheck className="h-5 w-5 shrink-0 text-emerald-600" />
           </div>
+
+          {roomExtra && (
+            <div className="flex flex-wrap gap-2">
+              {roomExtra.highlights?.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full border border-neutral-200 bg-neutral-50 px-3 py-1 text-xs font-semibold text-neutral-800"
+                >
+                  {tag}
+                </span>
+              ))}
+              {roomExtra.bookingMode === 'instant' && (
+                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
+                  Đặt phòng ngay
+                </span>
+              )}
+              {typeof roomExtra.bedroomLock === 'boolean' && (
+                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                  {roomExtra.bedroomLock
+                    ? 'Phòng ngủ có ổ khóa riêng'
+                    : 'Phòng ngủ không khóa riêng'}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* AirCover Banner */}
           <div className="rounded-2xl border border-neutral-200 bg-neutral-50/70 p-5">
@@ -370,11 +406,20 @@ export function RoomDetailPage() {
       {/* Location Map Section */}
       <section className="mt-10 border-t border-neutral-200 pt-8">
         <h2 className="text-xl font-bold text-neutral-900">Nơi bạn sẽ đến</h2>
-        <p className="mt-1 text-sm text-neutral-600">{locationDisplay}</p>
+        <p className="mt-1 text-sm text-neutral-600">
+          {roomExtra?.addressDetail?.fullAddress && roomExtra.exactLocationOnMap
+            ? roomExtra.addressDetail.fullAddress
+            : locationDisplay}
+        </p>
+        {roomExtra?.addressDetail?.fullAddress && !roomExtra.exactLocationOnMap && (
+          <p className="mt-1 text-xs text-neutral-500">
+            Địa chỉ chính xác sẽ được chia sẻ sau khi bạn hoàn tất đặt phòng.
+          </p>
+        )}
         <div className="mt-4 h-80 overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-100">
           <iframe
             title="Vị trí chỗ ở"
-            src={`https://maps.google.com/maps?q=${encodeURIComponent(locationDisplay)}&t=&z=13&ie=UTF8&iwloc=&output=embed`}
+            src={`https://maps.google.com/maps?q=${encodeURIComponent(mapSearchQuery)}&t=&z=13&ie=UTF8&iwloc=&output=embed`}
             className="h-full w-full border-0"
             loading="lazy"
           />
@@ -398,8 +443,14 @@ export function RoomDetailPage() {
             <h3 className="flex items-center gap-2 font-bold text-neutral-900">
               <ShieldCheck className="h-4 w-4" /> An toàn & chỗ ở
             </h3>
-            <p>Có thiết bị báo khói & bình chữa cháy</p>
-            <p>Khóa cửa thông minh tự nhận phòng</p>
+            {roomExtra?.safetyAmenities?.length ? (
+              roomExtra.safetyAmenities.map((item) => <p key={item}>{item}</p>)
+            ) : (
+              <>
+                <p>Có thiết bị báo khói &amp; bình chữa cháy</p>
+                <p>Khóa cửa thông minh tự nhận phòng</p>
+              </>
+            )}
             <p>Không hút thuốc trong phòng kín</p>
           </div>
 

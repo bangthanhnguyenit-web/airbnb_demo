@@ -12,12 +12,24 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { authApi } from '../apis/authApi';
 import { userApi } from '../apis/userApi';
+import { GoogleLogo, GoogleSignInModal } from '../components/auth/GoogleSignInModal';
+import { GOOGLE_CLIENT_ID } from '../constants/apiConfig';
 import { ROUTES } from '../constants/routes';
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
-import { loginUser, logout, registerUser } from '../store/authSlice';
+import { loginUser, logout, registerUser, setAuthSession } from '../store/authSlice';
+import type { AuthResponseContent } from '../types/auth';
 import { getErrorMessage } from '../utils/format';
+import {
+  deriveGoogleCredential,
+  GoogleOAuthCancelledError,
+  loadGoogleIdentityScript,
+  requestGoogleUserProfile,
+  type GoogleVerifiedProfile,
+} from '../utils/googleOAuth';
+import { storage } from '../utils/storage';
 import {
   validateLoginForm,
   validateRegisterForm,
@@ -36,13 +48,17 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const location = useLocation();
+  const currentUser = useAppSelector((state) => state.auth.user);
   const authLoading = useAppSelector((state) => state.auth.loading);
 
   const isAdminPortal = audience === 'admin';
+  const currentUserIsHost = Boolean(currentUser && storage.getHostProfile(currentUser.id));
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [showPassword, setShowPassword] = useState(false);
   const [adminRegisterLoading, setAdminRegisterLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleLinkProfile, setGoogleLinkProfile] = useState<GoogleVerifiedProfile | null>(null);
 
   const [loginForm, setLoginForm] = useState({
     email: '',
@@ -65,6 +81,12 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
     setMode(initialMode);
   }, [initialMode]);
 
+  useEffect(() => {
+    if (!isAdminPortal) {
+      void loadGoogleIdentityScript().catch(() => {});
+    }
+  }, [isAdminPortal]);
+
   const loading = authLoading || adminRegisterLoading;
   const loginRoute = isAdminPortal ? ROUTES.ADMIN_LOGIN : ROUTES.LOGIN;
   const registerRoute = isAdminPortal ? ROUTES.ADMIN_REGISTER : ROUTES.REGISTER;
@@ -81,6 +103,88 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
     });
   };
 
+  const handleGoogleSignIn = async () => {
+    if (isAdminPortal) return;
+
+    try {
+      setGoogleLoading(true);
+      const profile = await requestGoogleUserProfile(GOOGLE_CLIENT_ID);
+      const derivedPassword = deriveGoogleCredential(profile.email);
+
+      let signedIn: AuthResponseContent | null = null;
+      let blockedAdmin = false;
+
+      try {
+        const existing = await authApi.signIn({
+          email: profile.email,
+          password: derivedPassword,
+        });
+        if (existing.user.role?.toUpperCase() === 'ADMIN') {
+          blockedAdmin = true;
+        } else {
+          signedIn = existing;
+        }
+      } catch {
+        // Account not yet created via Google or uses custom password
+      }
+
+      if (blockedAdmin) {
+        toast.error('Tài khoản Quản trị viên không được đăng nhập qua cổng Khách hàng.');
+        return;
+      }
+
+      if (!signedIn) {
+        try {
+          await authApi.signUp({
+            id: 0,
+            name: profile.name,
+            email: profile.email,
+            password: derivedPassword,
+            phone: '0900000000',
+            birthday: '1998-01-01',
+            gender: true,
+            role: 'USER',
+          });
+          signedIn = await authApi.signIn({
+            email: profile.email,
+            password: derivedPassword,
+          });
+        } catch {
+          setGoogleLinkProfile(profile);
+          return;
+        }
+      }
+
+      if (signedIn.user.role?.toUpperCase() === 'ADMIN') {
+        toast.error('Tài khoản Quản trị viên không được đăng nhập qua cổng Khách hàng.');
+        return;
+      }
+
+      const mergedUser = {
+        ...signedIn.user,
+        avatar: signedIn.user.avatar || profile.picture || undefined,
+      };
+
+      storage.saveGoogleAccount({
+        email: profile.email,
+        name: mergedUser.name || profile.name,
+        avatar: mergedUser.avatar,
+        linkedAt: new Date().toISOString(),
+      });
+      dispatch(setAuthSession({ user: mergedUser, token: signedIn.token }));
+      toast.success(`Đã đăng nhập bằng Google (${mergedUser.name})!`);
+      navigate(redirectTo, { replace: true });
+    } catch (error) {
+      if (error instanceof GoogleOAuthCancelledError) {
+        toast(error.message);
+      } else {
+        toast.error(getErrorMessage(error, 'Đăng nhập Google thất bại'));
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const errors = validateLoginForm(loginForm.email, loginForm.password);
@@ -92,9 +196,14 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
     );
     if (loginUser.fulfilled.match(result)) {
       const signedInUser = result.payload.user;
-      if (isAdminPortal && signedInUser.role?.toUpperCase() !== 'ADMIN') {
+      const hasHostProfile = Boolean(storage.getHostProfile(signedInUser.id));
+      if (isAdminPortal && (signedInUser.role?.toUpperCase() !== 'ADMIN' || hasHostProfile)) {
         dispatch(logout());
-        toast.error('Tài khoản này không có quyền ADMIN. Vui lòng dùng tài khoản Quản trị!');
+        toast.error(
+          hasHostProfile
+            ? 'Tài khoản Chủ nhà (Host) chỉ được đăng nhà, trải nghiệm và dịch vụ — không được đăng nhập Admin!'
+            : 'Tài khoản này không có quyền ADMIN. Vui lòng dùng tài khoản Quản trị!',
+        );
         return;
       }
       toast.success(
@@ -167,6 +276,39 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
   const accentFocus = isAdminPortal
     ? 'focus:border-slate-900 focus:ring-slate-200'
     : 'focus:border-[#FF385C] focus:ring-rose-200';
+
+  if (isAdminPortal && currentUserIsHost) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-neutral-50 px-4 text-center">
+        <div className="max-w-md rounded-3xl border border-neutral-200 bg-white p-8 shadow-xl">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-[#FF385C]">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h1 className="text-xl font-extrabold text-neutral-900">
+            Tài khoản Host không được phép truy cập Admin
+          </h1>
+          <p className="mt-2 text-sm text-neutral-600">
+            Chủ nhà (Host) chỉ được phép quản lý nhà cho thuê, trải nghiệm và dịch vụ trên cổng
+            dành cho Host.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Link
+              to={ROUTES.HOSTING}
+              className="rounded-xl bg-[#FF385C] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#E31C5F]"
+            >
+              Về Trung tâm Chủ nhà
+            </Link>
+            <Link
+              to={ROUTES.HOME}
+              className="rounded-xl border border-neutral-300 px-5 py-2.5 text-sm font-bold text-neutral-800 hover:bg-neutral-50"
+            >
+              Về trang chủ
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -354,6 +496,26 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
                         : 'Đăng nhập'}
                   </button>
                 </form>
+
+                {!isAdminPortal && (
+                  <div className="mt-5">
+                    <div className="relative flex items-center justify-center">
+                      <div className="w-full border-t border-neutral-200" />
+                      <span className="bg-white px-3 text-xs font-medium text-neutral-400">
+                        hoặc
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading || googleLoading}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="mt-4 flex w-full items-center justify-center gap-2.5 rounded-xl border border-neutral-300 bg-white py-2.5 text-sm font-bold text-neutral-800 transition hover:bg-neutral-50 disabled:opacity-50"
+                    >
+                      <GoogleLogo className="h-4 w-4" />
+                      {googleLoading ? 'Đang kết nối Google...' : 'Tiếp tục với Google'}
+                    </button>
+                  </div>
+                )}
 
                 <p className="mt-6 text-center text-sm text-neutral-600">
                   Chưa có tài khoản{isAdminPortal ? ' Admin' : ''}?{' '}
@@ -544,6 +706,26 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
                   </button>
                 </form>
 
+                {!isAdminPortal && (
+                  <div className="mt-4">
+                    <div className="relative flex items-center justify-center">
+                      <div className="w-full border-t border-neutral-200" />
+                      <span className="bg-white px-3 text-xs font-medium text-neutral-400">
+                        hoặc
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading || googleLoading}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="mt-3.5 flex w-full items-center justify-center gap-2.5 rounded-xl border border-neutral-300 bg-white py-2.5 text-sm font-bold text-neutral-800 transition hover:bg-neutral-50 disabled:opacity-50"
+                    >
+                      <GoogleLogo className="h-4 w-4" />
+                      {googleLoading ? 'Đang kết nối Google...' : 'Đăng ký nhanh bằng Google'}
+                    </button>
+                  </div>
+                )}
+
                 <p className="mt-5 text-center text-sm text-neutral-600">
                   Đã có tài khoản{isAdminPortal ? ' Admin' : ''}?{' '}
                   <button
@@ -557,25 +739,25 @@ export function AuthPage({ initialMode = 'login', audience = 'user' }: AuthPageP
               </div>
             )}
 
-            {/* Switch between Customer Auth & Admin Auth */}
-            <div className="mt-6 border-t border-neutral-100 pt-4 text-center text-xs text-neutral-500">
-              {isAdminPortal ? (
+            {/* Back link only when already on Admin Auth portal */}
+            {isAdminPortal && (
+              <div className="mt-6 border-t border-neutral-100 pt-4 text-center text-xs text-neutral-500">
                 <Link to={ROUTES.LOGIN} className="font-semibold text-neutral-700 hover:underline">
                   ← Chuyển sang trang Đăng nhập Khách hàng
                 </Link>
-              ) : (
-                <Link
-                  to={ROUTES.ADMIN_LOGIN}
-                  className="inline-flex items-center gap-1 font-semibold text-neutral-700 hover:underline"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#FF385C]" />
-                  Đăng nhập / Đăng ký Quản trị viên (Admin) →
-                </Link>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
+      {!isAdminPortal && (
+        <GoogleSignInModal
+          open={Boolean(googleLinkProfile)}
+          verifiedProfile={googleLinkProfile}
+          onClose={() => setGoogleLinkProfile(null)}
+          onSuccess={() => navigate(redirectTo, { replace: true })}
+        />
+      )}
     </div>
   );
 }

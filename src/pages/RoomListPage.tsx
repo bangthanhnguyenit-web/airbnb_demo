@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { bookingApi } from '../apis/bookingApi';
+import { CurrencyPriceInput } from '../components/common/CurrencyPriceInput';
+import { CurrencySwitch } from '../components/common/CurrencySwitch';
 import { EmptyState } from '../components/common/EmptyState';
 import { RoomGridSkeleton } from '../components/common/LoadingSkeleton';
 import { PaginationBar } from '../components/common/PaginationBar';
@@ -239,6 +241,8 @@ export function RoomListPage() {
             <option value="guests-desc">Sức chứa lớn nhất</option>
           </select>
 
+          <CurrencySwitch />
+
           <button
             type="button"
             onClick={() => setFilterModalOpen(true)}
@@ -393,32 +397,24 @@ export function RoomListPage() {
             <div className="space-y-6">
               {/* Price Range */}
               <div>
-                <h4 className="mb-3 text-sm font-bold text-neutral-900">Khoảng giá mỗi đêm ($ USD)</h4>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs text-neutral-500">Giá tối thiểu</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={maxPrice}
-                      value={minPrice}
-                      onChange={(e) => setMinPrice(Number(e.target.value))}
-                      className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs text-neutral-500">
-                      Giá tối đa {maxPrice >= 500 ? '(500+)' : ''}
-                    </label>
-                    <input
-                      type="number"
-                      min={minPrice}
-                      max={500}
-                      value={maxPrice}
-                      onChange={(e) => setMaxPrice(Number(e.target.value))}
-                      className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
-                    />
-                  </div>
+                <h4 className="mb-3 text-sm font-bold text-neutral-900">Khoảng giá mỗi đêm</h4>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <CurrencyPriceInput
+                    label="Giá tối thiểu"
+                    unitSuffix="/ đêm"
+                    valueUsd={minPrice}
+                    minUsd={0}
+                    maxUsd={maxPrice}
+                    onChangeUsd={setMinPrice}
+                  />
+                  <CurrencyPriceInput
+                    label="Giá tối đa"
+                    unitSuffix={maxPrice >= 500 ? '(tối đa 500+ USD)' : '/ đêm'}
+                    valueUsd={maxPrice}
+                    minUsd={minPrice}
+                    maxUsd={500}
+                    onChangeUsd={setMaxPrice}
+                  />
                 </div>
               </div>
 

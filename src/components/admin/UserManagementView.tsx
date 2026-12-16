@@ -16,6 +16,11 @@ import { useAppSelector } from '../../hooks/useAppSelector';
 import { useDebounce } from '../../hooks/useDebounce';
 import type { User } from '../../types/user';
 import { formatDateDisplay, formatDateInput, getErrorMessage } from '../../utils/format';
+import {
+  parseHostStatusFromRole,
+  syncAllHostProfilesFromServer,
+  syncHostRoleToServer,
+} from '../../utils/hostSync';
 import { storage } from '../../utils/storage';
 import { matchesVietnameseKeyword } from '../../utils/vietnamese';
 import { PaginationBar } from '../common/PaginationBar';
@@ -69,8 +74,11 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
   const loadUsers = useCallback(async (forceRefresh = false) => {
     try {
       setLoading(true);
-      setHostProfiles(storage.getAllHostProfiles());
-      const data = await userApi.getAllCached(forceRefresh);
+      const [data, syncedHosts] = await Promise.all([
+        userApi.getAllCached(forceRefresh),
+        syncAllHostProfilesFromServer(forceRefresh),
+      ]);
+      setHostProfiles(syncedHosts);
       setAllUsers(Array.isArray(data) ? data : []);
     } catch (error) {
       toast.error(getErrorMessage(error, 'Không thể tải danh sách tài khoản'));
@@ -92,7 +100,7 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
     const filtered = allUsers.filter((u) => {
       const roleUpper = (u.role || 'USER').toUpperCase();
       if (isAdminsMode) return roleUpper === 'ADMIN';
-      return roleUpper !== 'ADMIN' && !hostUserIds.has(u.id);
+      return roleUpper !== 'ADMIN' && !hostUserIds.has(u.id) && !parseHostStatusFromRole(u.role);
     });
 
     filtered.sort((a, b) => {
@@ -178,7 +186,9 @@ export function UserManagementView({ mode }: UserManagementViewProps) {
       status: 'approved',
       reviewedAt: new Date().toISOString(),
       registeredAt: new Date().toISOString(),
+      syncedToServer: true,
     });
+    void syncHostRoleToServer(user, 'approved');
     setHostProfiles(storage.getAllHostProfiles());
     toast.success(`Đã chuyển "${user.name}" sang mục Quản lý Host!`);
   };

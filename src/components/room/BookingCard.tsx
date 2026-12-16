@@ -13,6 +13,7 @@ import {
   formatDateDisplay,
   formatPrice,
 } from '../../utils/format';
+import { CurrencySwitch } from '../common/CurrencySwitch';
 
 interface BookingCardProps {
   room: RoomItem;
@@ -89,17 +90,18 @@ export function BookingCard({
 
   return (
     <aside className="sticky top-28 rounded-2xl border border-neutral-200 bg-white p-6 airbnb-shadow">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex items-start justify-between gap-2">
         <div>
           <span className="text-2xl font-bold text-neutral-950">
             {formatPrice(room.giaTien, currency)}
           </span>
           <span className="text-sm text-neutral-600"> / đêm</span>
+          <div className="mt-0.5 text-xs font-semibold text-neutral-700">
+            ★ {reviewCount > 0 ? averageRating.toFixed(1) : 'Mới'} ·{' '}
+            <span className="font-normal text-neutral-500">{reviewCount} đánh giá</span>
+          </div>
         </div>
-        <div className="text-sm font-semibold text-neutral-800">
-          ★ {reviewCount > 0 ? averageRating.toFixed(1) : 'Mới'} ·{' '}
-          <span className="font-normal text-neutral-500">{reviewCount} đánh giá</span>
-        </div>
+        <CurrencySwitch compact />
       </div>
 
       <form onSubmit={handleProceedToCheckout} className="mt-5 space-y-4">
@@ -226,8 +228,12 @@ export function BookingCard({
                 <span>-{formatPrice(price.longStayDiscountUsd, currency)}</span>
               </div>
             )}
+            <div className="flex justify-between">
+              <span>Thuế (8%)</span>
+              <span>{formatPrice(price.taxUsd, currency)}</span>
+            </div>
             <div className="flex justify-between border-t border-neutral-200 pt-3 text-base font-bold text-neutral-950">
-              <span>Tổng trước thuế</span>
+              <span>Tổng cộng (đã gồm thuế)</span>
               <span>{formatPrice(price.totalUsd, currency)}</span>
             </div>
           </div>

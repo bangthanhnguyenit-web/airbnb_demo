@@ -14,7 +14,9 @@ export function BookingReceiptView({ receipt }: BookingReceiptViewProps) {
 
   const paymentStatusLabel =
     receipt.paymentMethod === 'cash'
-      ? 'Thanh toán khi nhận phòng'
+      ? receipt.paidNowUsd > 0
+        ? 'Đã đặt cọc 10% giữ chỗ'
+        : 'Thanh toán khi nhận phòng'
       : receipt.paymentSchedule === 'partial'
         ? 'Đã đặt cọc 50%'
         : 'Đã thanh toán 100%';
@@ -102,8 +104,14 @@ export function BookingReceiptView({ receipt }: BookingReceiptViewProps) {
             <span>-{formatPrice(receipt.discountUsd, currency)}</span>
           </div>
         )}
+        {typeof receipt.taxUsd === 'number' && receipt.taxUsd > 0 && (
+          <div className="flex justify-between text-neutral-600">
+            <span>Thuế (8%)</span>
+            <span>{formatPrice(receipt.taxUsd, currency)}</span>
+          </div>
+        )}
         <div className="flex justify-between border-t border-neutral-200 pt-3 font-bold text-neutral-950">
-          <span>Tổng giá trị đơn</span>
+          <span>Tổng giá trị đơn (đã gồm thuế)</span>
           <span>{formatPrice(receipt.totalUsd, currency)}</span>
         </div>
         <div className="flex justify-between text-emerald-700 font-bold">
@@ -112,7 +120,11 @@ export function BookingReceiptView({ receipt }: BookingReceiptViewProps) {
         </div>
         {receipt.remainingUsd > 0 && (
           <div className="flex justify-between text-amber-700 font-semibold">
-            <span>Còn lại (thanh toán trước khi nhận phòng)</span>
+            <span>
+              {receipt.paymentMethod === 'cash'
+                ? 'Còn lại (thanh toán khi nhận phòng)'
+                : 'Còn lại (thanh toán trước khi nhận phòng)'}
+            </span>
             <span>{formatPrice(receipt.remainingUsd, currency)}</span>
           </div>
         )}

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Globe } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
 import { useAppSelector } from '../../hooks/useAppSelector';
+import { formatLocationSubtitle } from '../../utils/format';
 import { CurrencyModal } from '../common/CurrencyModal';
 
 const INSPIRATION_TABS = [
@@ -13,6 +14,7 @@ const INSPIRATION_TABS = [
 ] as const;
 
 export function Footer() {
+  const { pathname } = useLocation();
   const locations = useAppSelector((state) => state.location.locations);
   const currency = useAppSelector((state) => state.currency.code);
 
@@ -21,11 +23,18 @@ export function Footer() {
 
   const displayedLocations = useMemo(() => {
     if (locations.length === 0) return [];
-    const offset =
+    const rawOffset =
       activeTab === 'popular' ? 0 : activeTab === 'beach' ? 2 : activeTab === 'city' ? 4 : 6;
+    const offset = rawOffset % locations.length;
     const rotated = [...locations.slice(offset), ...locations.slice(0, offset)];
     return rotated.slice(0, 12);
   }, [locations, activeTab]);
+
+  const handleLinkClick = (targetPath: string) => {
+    if (pathname === targetPath) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
     <footer className="border-t border-neutral-200 bg-neutral-100/80 text-neutral-700">
@@ -58,20 +67,24 @@ export function Footer() {
             </div>
 
             <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-              {displayedLocations.map((loc) => (
-                <Link
-                  key={`${activeTab}-${loc.id}`}
-                  to={`${ROUTES.ROOMS}/${loc.id}`}
-                  className="group block"
-                >
-                  <p className="truncate text-sm font-semibold text-neutral-900 group-hover:underline">
-                    {loc.tenViTri}
-                  </p>
-                  <p className="truncate text-xs text-neutral-500">
-                    {loc.tinhThanh}, {loc.quocGia}
-                  </p>
-                </Link>
-              ))}
+              {displayedLocations.map((loc) => {
+                const targetPath = `${ROUTES.ROOMS}/${loc.id}`;
+                return (
+                  <Link
+                    key={`${activeTab}-${loc.id}`}
+                    to={targetPath}
+                    onClick={() => handleLinkClick(targetPath)}
+                    className="group block"
+                  >
+                    <p className="truncate text-sm font-semibold text-neutral-900 group-hover:underline">
+                      {loc.tenViTri}
+                    </p>
+                    <p className="truncate text-xs text-neutral-500">
+                      {formatLocationSubtitle(loc.tinhThanh, loc.quocGia)}
+                    </p>
+                  </Link>
+                );
+              })}
             </div>
           </div>
         )}
@@ -108,8 +121,12 @@ export function Footer() {
                 </Link>
               </li>
               <li>
-                <Link to={ROUTES.ADMIN_ROOMS} className="hover:underline">
-                  Quản lý danh sách phòng
+                <Link
+                  to={ROUTES.HOSTING}
+                  onClick={() => handleLinkClick(ROUTES.HOSTING)}
+                  className="hover:underline"
+                >
+                  Quản lý nhà, trải nghiệm &amp; dịch vụ
                 </Link>
               </li>
               <li>

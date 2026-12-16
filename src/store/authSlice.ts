@@ -72,6 +72,13 @@ const authSlice = createSlice({
       state.user = action.payload;
       storage.setUser(action.payload);
     },
+    setAuthSession(state, action: PayloadAction<{ user: User; token: string }>) {
+      state.user = action.payload.user;
+      state.token = action.payload.token;
+      state.error = null;
+      storage.setUser(action.payload.user);
+      storage.setAccessToken(action.payload.token);
+    },
     clearAuthError(state) {
       state.error = null;
     },
@@ -108,6 +115,6 @@ const authSlice = createSlice({
   },
 });
 
-export const { logout, updateStoredUser, clearAuthError } = authSlice.actions;
+export const { logout, updateStoredUser, setAuthSession, clearAuthError } = authSlice.actions;
 export default authSlice.reducer;
 

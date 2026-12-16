@@ -3,13 +3,11 @@ import {
   Bell,
   Briefcase,
   Compass,
-  Globe,
   Heart,
   Home,
   LogIn,
   LogOut,
   Menu,
-  ShieldCheck,
   Sparkles,
   User as UserIcon,
   UserPlus,
@@ -19,9 +17,11 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
 import { useAppDispatch } from '../../hooks/useAppDispatch';
 import { useAppSelector } from '../../hooks/useAppSelector';
-import { logout } from '../../store/authSlice';
-import { storage } from '../../utils/storage';
-import { CurrencyModal } from '../common/CurrencyModal';
+import { logout, updateStoredUser } from '../../store/authSlice';
+import { parseHostStatusFromRole, syncMyHostProfileFromServer } from '../../utils/hostSync';
+import { HOST_PROFILES_CHANGED_EVENT, storage } from '../../utils/storage';
+import { CurrencySwitch } from '../common/CurrencySwitch';
+import { AirbnbMark } from '../common/AirbnbMark';
 import { LogoutConfirmModal } from '../common/LogoutConfirmModal';
 import { SearchBar } from './SearchBar';
 
@@ -34,24 +34,51 @@ export function Header({ showSearchBar = true }: HeaderProps) {
   const navigate = useNavigate();
   const { user } = useAppSelector((state) => state.auth);
   const wishlistCount = useAppSelector((state) => state.wishlist.roomIds.length);
-  const currency = useAppSelector((state) => state.currency.code);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
-  const [currencyModalOpen, setCurrencyModalOpen] = useState(false);
+  const [hostStatus, setHostStatus] = useState(
+    () => storage.getHostProfile(user?.id)?.status || parseHostStatusFromRole(user?.role),
+  );
   const menuRef = useRef<HTMLDivElement>(null);
+  const userRef = useRef(user);
+  userRef.current = user;
 
-  const hostProfile = storage.getHostProfile(user?.id);
   const isAdmin = user?.role?.toUpperCase() === 'ADMIN';
-  const isApprovedHost = Boolean(!isAdmin && hostProfile?.status === 'approved');
-  const isPendingHost = Boolean(!isAdmin && hostProfile?.status === 'pending');
+  const isApprovedHost = Boolean(!isAdmin && hostStatus === 'approved');
+  const isPendingHost = Boolean(!isAdmin && hostStatus === 'pending');
 
   const hostButtonLabel = isApprovedHost
-    ? 'Đăng bài / Quản lý phòng'
+    ? 'Quản lý nhà & dịch vụ'
     : isPendingHost
       ? 'Host (Chờ duyệt)'
       : 'Trở thành host';
   const hostButtonRoute = isApprovedHost ? ROUTES.HOSTING : ROUTES.BECOME_HOST;
+
+  useEffect(() => {
+    const syncLocalStatus = () => {
+      const current = userRef.current;
+      setHostStatus(
+        storage.getHostProfile(current?.id)?.status || parseHostStatusFromRole(current?.role),
+      );
+    };
+
+    syncLocalStatus();
+    const current = userRef.current;
+    if (current && current.role?.toUpperCase() !== 'ADMIN') {
+      void syncMyHostProfileFromServer(current).then(({ hostProfile, updatedUser }) => {
+        if (hostProfile) setHostStatus(hostProfile.status);
+        if (updatedUser) dispatch(updateStoredUser(updatedUser));
+      });
+    }
+
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocalStatus);
+    window.addEventListener('storage', syncLocalStatus);
+    return () => {
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocalStatus);
+      window.removeEventListener('storage', syncLocalStatus);
+    };
+  }, [user?.id, user?.role, dispatch]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -75,9 +102,7 @@ export function Header({ showSearchBar = true }: HeaderProps) {
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 pb-2.5 pt-3.5 sm:px-8 lg:px-12">
         {/* Brand Logo */}
         <Link to={ROUTES.HOME} className="flex items-center gap-1.5 text-[#FF385C]">
-          <svg viewBox="0 0 32 32" className="h-8 w-8 fill-current" aria-hidden="true">
-            <path d="M16 1c2.008 0 3.463.963 4.751 3.269l.533 1.025c1.954 3.83 6.114 12.54 7.1 14.836l.145.353c.667 1.591.91 2.472.96 3.396l.01.415.001.228c0 4.062-2.877 6.478-6.357 6.478-2.224 0-4.556-1.258-6.709-3.386l-.257-.26-.172-.179h-.011l-.176.185c-2.044 2.1-4.267 3.42-6.414 3.615l-.28.019-.267.006C5.377 31 2.5 28.584 2.5 24.522l.005-.469c.026-.928.23-1.768.83-3.244l.216-.524c.966-2.298 6.083-12.989 7.707-16.034C12.537 1.963 13.992 1 16 1zm0 2c-1.239 0-2.053.539-2.987 2.21l-.523 1.008c-1.926 3.776-6.06 12.43-7.031 14.692l-.345.836c-.427 1.071-.573 1.655-.605 2.24l-.009.33v.206c0 2.938 2.023 4.478 4.357 4.478 1.67 0 3.443-1.08 5.21-2.997l.241-.269L16 23.828l1.692 1.906c1.825 2.008 3.658 3.166 5.451 3.26l.225.006c2.334 0 4.357-1.54 4.357-4.478l-.008-.395c-.04-.717-.199-1.34-.651-2.467l-.206-.505c-.971-2.262-5.105-10.916-7.03-14.692l-.524-1.008C18.053 3.539 17.239 3 16 3zm0 11.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm0 2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" />
-          </svg>
+          <AirbnbMark className="h-8 w-8" />
           <span className="text-[22px] font-extrabold tracking-tight">airbnb</span>
         </Link>
 
@@ -141,15 +166,7 @@ export function Header({ showSearchBar = true }: HeaderProps) {
 
         {/* Right Actions */}
         <div className="flex items-center gap-2 sm:gap-2.5">
-          {isAdmin ? (
-            <Link
-              to={ROUTES.ADMIN}
-              className="hidden items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold text-neutral-800 transition hover:bg-neutral-200/60 sm:inline-flex"
-            >
-              <ShieldCheck className="h-4 w-4 text-[#FF385C]" />
-              Quản trị
-            </Link>
-          ) : (
+          {!isAdmin && (
             <Link
               to={hostButtonRoute}
               className="hidden rounded-full px-3.5 py-2 text-sm font-semibold text-neutral-800 transition hover:bg-neutral-200/60 sm:inline-block"
@@ -172,16 +189,7 @@ export function Header({ showSearchBar = true }: HeaderProps) {
             )}
           </Link>
 
-          <button
-            type="button"
-            onClick={() => setCurrencyModalOpen(true)}
-            className="flex h-10 items-center gap-1.5 rounded-full bg-neutral-200/60 px-3 text-xs font-bold text-neutral-800 transition hover:bg-neutral-200"
-            title="Chọn ngôn ngữ và tiền tệ"
-            aria-label="Chọn ngôn ngữ và tiền tệ"
-          >
-            <Globe className="h-4 w-4" />
-            <span className="hidden sm:inline">{currency}</span>
-          </button>
+          <CurrencySwitch />
 
           {/* Profile / Hamburger Pill */}
           <div className="relative" ref={menuRef}>
@@ -243,16 +251,6 @@ export function Header({ showSearchBar = true }: HeaderProps) {
                             : 'Đăng ký trở thành Host'}
                       </Link>
                     )}
-                    {user.role?.toUpperCase() === 'ADMIN' && (
-                      <Link
-                        to={ROUTES.ADMIN}
-                        onClick={() => setMenuOpen(false)}
-                        className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-[#FF385C] hover:bg-rose-50"
-                      >
-                        <ShieldCheck className="h-4 w-4" />
-                        Trang quản trị Admin
-                      </Link>
-                    )}
                     <div className="my-1 border-t border-neutral-100" />
                     <button
                       type="button"
@@ -299,14 +297,6 @@ export function Header({ showSearchBar = true }: HeaderProps) {
                             : 'Đăng ký trở thành Host'}
                       </Link>
                     )}
-                    <Link
-                      to={ROUTES.ADMIN_LOGIN}
-                      onClick={() => setMenuOpen(false)}
-                      className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
-                    >
-                      <ShieldCheck className="h-4 w-4 text-[#FF385C]" />
-                      Đăng nhập / Đăng ký Admin
-                    </Link>
                   </>
                 )}
               </div>
@@ -326,8 +316,6 @@ export function Header({ showSearchBar = true }: HeaderProps) {
         onCancel={() => setLogoutModalOpen(false)}
         onConfirm={handleConfirmLogout}
       />
-
-      <CurrencyModal open={currencyModalOpen} onClose={() => setCurrencyModalOpen(false)} />
     </header>
   );
 }

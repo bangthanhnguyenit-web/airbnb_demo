@@ -1,8 +1,12 @@
 import { axiosClient } from './axiosClient';
 import type { ApiResponse, PaginatedContent, PaginationParams } from '../types/api';
 import type { RoomItem, RoomPayload } from '../types/room';
+import { isPlaceholderText } from '../utils/format';
 import { storage } from '../utils/storage';
 import { matchesVietnameseKeyword } from '../utils/vietnamese';
+
+const isValidRoom = (room: RoomItem): boolean =>
+  !isPlaceholderText(room.tenPhong) && Number(room.giaTien) > 0;
 
 const mergeUniqueRooms = (
   apiRooms: RoomItem[],
@@ -13,7 +17,9 @@ const mergeUniqueRooms = (
   const apiIds = new Set(apiRooms.map((r) => r.id));
   const extraLocal = localRooms.filter((r) => !apiIds.has(r.id));
   const combined = [...extraLocal, ...apiRooms];
-  return includeHidden ? combined : combined.filter((r) => !hiddenSet.has(r.id));
+  return includeHidden
+    ? combined
+    : combined.filter((r) => !hiddenSet.has(r.id) && isValidRoom(r));
 };
 
 export const roomApi = {

@@ -1,13 +1,15 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Ban,
   Check,
   Clock,
+  Compass,
   Eye,
   EyeOff,
   FileText,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Unlock,
@@ -18,10 +20,30 @@ import {
 import toast from 'react-hot-toast';
 import { userApi } from '../../apis/userApi';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback';
-import type { HostApprovalStatus, HostPost, HostProfile } from '../../types/activity';
-import { formatDateDisplay, getErrorMessage } from '../../utils/format';
-import { storage } from '../../utils/storage';
+import { HostVietQrPreview } from '../../components/host/HostVietQrPreview';
+import { useAppSelector } from '../../hooks/useAppSelector';
+import { ROOM_ACCESS_LABELS } from '../../constants/hostOnboarding';
+import type {
+  ActivityItem,
+  HostApprovalStatus,
+  HostPost,
+  HostProfile,
+} from '../../types/activity';
+import {
+  formatDateDisplay,
+  formatDateTimeDisplay,
+  formatPrice,
+  getErrorMessage,
+} from '../../utils/format';
+import {
+  getHostReapplyCooldown,
+  syncAllHostProfilesFromServer,
+  syncHostRoleToServer,
+  syncHostRoleToServerById,
+} from '../../utils/hostSync';
+import { HOST_PROFILES_CHANGED_EVENT, storage } from '../../utils/storage';
 import { matchesVietnameseKeyword } from '../../utils/vietnamese';
+import { sanitizeBankAccountInput, VIETQR_BANK_OPTIONS } from '../../utils/vietqr';
 
 const STATUS_BADGES: Record<HostApprovalStatus, { label: string; className: string }> = {
   pending: { label: 'Chờ duyệt', className: 'bg-amber-50 text-amber-700' },
@@ -37,12 +59,13 @@ const PROPERTY_TYPE_LABELS: Record<HostProfile['propertyType'], string> = {
   private_room: 'Phòng riêng',
 };
 
-const BANKS = ['Vietcombank', 'Techcombank', 'MB Bank', 'ACB', 'VPBank', 'BIDV', 'TPBank'];
-
 export function AdminHostsPage() {
-  const [activeTab, setActiveTab] = useState<'hosts' | 'posts'>('hosts');
+  const currency = useAppSelector((state) => state.currency.code);
+  const [activeTab, setActiveTab] = useState<'hosts' | 'activities' | 'posts'>('hosts');
   const [profiles, setProfiles] = useState<HostProfile[]>(() => storage.getAllHostProfiles());
   const [posts, setPosts] = useState<HostPost[]>(() => storage.getHostPosts());
+  const [activities, setActivities] = useState<ActivityItem[]>(() => storage.getHostActivities());
+  const [roomOwners, setRoomOwners] = useState(() => storage.getAllRoomOwners());
 
   const [statusFilter, setStatusFilter] = useState<'all' | HostApprovalStatus>('all');
   const [keyword, setKeyword] = useState('');
@@ -66,6 +89,7 @@ export function AdminHostsPage() {
 
   const [createHostOpen, setCreateHostOpen] = useState(false);
   const [creatingHost, setCreatingHost] = useState(false);
+  const [syncingServer, setSyncingServer] = useState(false);
   const [newHostForm, setNewHostForm] = useState({
     fullName: '',
     email: '',
@@ -78,10 +102,53 @@ export function AdminHostsPage() {
     propertyType: 'entire_home' as HostProfile['propertyType'],
   });
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     setProfiles(storage.getAllHostProfiles());
     setPosts(storage.getHostPosts());
-  };
+    setActivities(storage.getHostActivities());
+    setRoomOwners(storage.getAllRoomOwners());
+  }, []);
+
+  const syncFromServer = useCallback(
+    async (forceRefresh = false) => {
+      try {
+        setSyncingServer(true);
+        await syncAllHostProfilesFromServer(forceRefresh);
+        refreshAll();
+      } finally {
+        setSyncingServer(false);
+      }
+    },
+    [refreshAll],
+  );
+
+  useEffect(() => {
+    void syncFromServer(true);
+    const handleFocus = () => {
+      void syncFromServer(true);
+    };
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
+    window.addEventListener('storage', refreshAll);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
+      window.removeEventListener('storage', refreshAll);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [refreshAll, syncFromServer]);
+
+  const roomCountByHost = useMemo(() => {
+    const map = new Map<number, Set<number>>();
+    for (const profile of profiles) {
+      map.set(profile.userId, new Set(profile.roomIds));
+    }
+    for (const owner of Object.values(roomOwners)) {
+      if (owner.ownerId && map.has(owner.ownerId)) {
+        map.get(owner.ownerId)!.add(owner.roomId);
+      }
+    }
+    return map;
+  }, [profiles, roomOwners]);
 
   const filteredProfiles = useMemo(() => {
     return profiles.filter((p) => {
@@ -106,6 +173,13 @@ export function AdminHostsPage() {
     );
   }, [posts, keyword]);
 
+  const filteredActivities = useMemo(() => {
+    if (!keyword.trim()) return activities;
+    return activities.filter((a) =>
+      matchesVietnameseKeyword(`${a.title} ${a.hostName} ${a.city} ${a.category}`, keyword),
+    );
+  }, [activities, keyword]);
+
   const counts = useMemo(
     () => ({
       total: profiles.length,
@@ -116,31 +190,35 @@ export function AdminHostsPage() {
     [profiles],
   );
 
-  const handleApprove = (profile: HostProfile) => {
+  const handleApprove = async (profile: HostProfile) => {
     storage.updateHostStatus(profile.userId, 'approved');
     refreshAll();
+    await syncHostRoleToServerById(profile.userId, 'approved', profile);
     toast.success(`Đã kích hoạt quyền Host cho ${profile.fullName}`);
   };
 
-  const handleConfirmReasonAction = () => {
+  const handleConfirmReasonAction = async () => {
     if (!actionTarget) return;
     const defaultMsg =
       actionTarget.action === 'suspended'
         ? 'Tạm khóa bởi quản trị viên'
         : 'Thông tin xác minh chưa hợp lệ';
+    const targetProfile = actionTarget.profile;
+    const targetAction = actionTarget.action;
     storage.updateHostStatus(
-      actionTarget.profile.userId,
-      actionTarget.action,
+      targetProfile.userId,
+      targetAction,
       actionReason.trim() || defaultMsg,
     );
     refreshAll();
-    toast.success(
-      actionTarget.action === 'suspended'
-        ? `Đã tạm khóa Host ${actionTarget.profile.fullName}`
-        : `Đã từ chối hồ sơ của ${actionTarget.profile.fullName}`,
-    );
     setActionTarget(null);
     setActionReason('');
+    await syncHostRoleToServerById(targetProfile.userId, targetAction, targetProfile);
+    toast.success(
+      targetAction === 'suspended'
+        ? `Đã tạm khóa Host ${targetProfile.fullName}`
+        : `Đã từ chối hồ sơ của ${targetProfile.fullName}`,
+    );
   };
 
   const openEditModal = (profile: HostProfile) => {
@@ -155,22 +233,27 @@ export function AdminHostsPage() {
     });
   };
 
-  const handleSaveEdit = (e: FormEvent) => {
+  const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
-    storage.saveHostProfile({
+    const updatedProfile: HostProfile = {
       ...editTarget,
       ...editForm,
-    });
+      bankAccount: sanitizeBankAccountInput(editForm.bankAccount),
+      syncedToServer: true,
+    };
+    storage.saveHostProfile(updatedProfile);
     refreshAll();
     setEditTarget(null);
+    await syncHostRoleToServerById(updatedProfile.userId, updatedProfile.status, updatedProfile);
     toast.success('Đã cập nhật thông tin Host');
   };
 
-  const handleDeleteHost = (profile: HostProfile) => {
+  const handleDeleteHost = async (profile: HostProfile) => {
     if (!window.confirm(`Xóa hoàn toàn hồ sơ Host "${profile.fullName}"?`)) return;
     storage.removeHostProfile(profile.userId);
     refreshAll();
+    await syncHostRoleToServerById(profile.userId, 'USER');
     toast.success('Đã xóa hồ sơ Host');
   };
 
@@ -188,6 +271,22 @@ export function AdminHostsPage() {
     toast.success('Đã xóa bài viết của Host');
   };
 
+  const handleToggleActivity = (activity: ActivityItem) => {
+    const nextStatus = activity.status === 'hidden' ? 'published' : 'hidden';
+    storage.saveHostActivity({ ...activity, status: nextStatus });
+    refreshAll();
+    toast.success(
+      nextStatus === 'published' ? 'Đã hiện trải nghiệm/dịch vụ' : 'Đã ẩn trải nghiệm/dịch vụ',
+    );
+  };
+
+  const handleDeleteActivity = (activity: ActivityItem) => {
+    if (!window.confirm(`Xóa "${activity.title}"?`)) return;
+    storage.deleteHostActivity(activity.id);
+    refreshAll();
+    toast.success('Đã xóa trải nghiệm/dịch vụ của Host');
+  };
+
   const handleCreateHost = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -200,10 +299,10 @@ export function AdminHostsPage() {
         phone: newHostForm.phone.trim(),
         birthday: '1995-01-01',
         gender: true,
-        role: 'USER',
+        role: 'HOST_APPROVED',
       });
 
-      storage.saveHostProfile({
+      const createdProfile: HostProfile = {
         userId: createdUser.id,
         fullName: newHostForm.fullName.trim(),
         email: createdUser.email,
@@ -212,13 +311,16 @@ export function AdminHostsPage() {
         city: newHostForm.city.trim(),
         propertyType: newHostForm.propertyType,
         bankName: newHostForm.bankName,
-        bankAccount: newHostForm.bankAccount.trim(),
+        bankAccount: sanitizeBankAccountInput(newHostForm.bankAccount),
         bio: 'Tạo trực tiếp từ Quản lý Host.',
         roomIds: [],
         status: 'approved',
         reviewedAt: new Date().toISOString(),
         registeredAt: new Date().toISOString(),
-      });
+        syncedToServer: true,
+      };
+      storage.saveHostProfile(createdProfile);
+      await syncHostRoleToServer(createdUser, 'approved', createdProfile);
 
       refreshAll();
       setCreateHostOpen(false);
@@ -251,13 +353,24 @@ export function AdminHostsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCreateHostOpen(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
-        >
-          <Plus className="h-4 w-4" /> Thêm Host mới
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncingServer}
+            onClick={() => void syncFromServer(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncingServer ? 'animate-spin' : ''}`} />
+            {syncingServer ? 'Đang đồng bộ...' : 'Đồng bộ server'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateHostOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
+          >
+            <Plus className="h-4 w-4" /> Thêm Host mới
+          </button>
+        </div>
       </div>
 
       {/* KPI Summary Cards */}
@@ -282,14 +395,14 @@ export function AdminHostsPage() {
 
       {/* Top Module Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 pb-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('hosts')}
             className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition ${
               activeTab === 'hosts'
                 ? 'bg-neutral-900 text-white'
-                : 'bg-white text-neutral-700 border border-neutral-300'
+                : 'border border-neutral-300 bg-white text-neutral-700'
             }`}
           >
             <UserCheck className="h-4 w-4" />
@@ -297,11 +410,23 @@ export function AdminHostsPage() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('activities')}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition ${
+              activeTab === 'activities'
+                ? 'bg-neutral-900 text-white'
+                : 'border border-neutral-300 bg-white text-neutral-700'
+            }`}
+          >
+            <Compass className="h-4 w-4" />
+            Trải nghiệm &amp; Dịch vụ ({activities.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('posts')}
             className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition ${
               activeTab === 'posts'
                 ? 'bg-neutral-900 text-white'
-                : 'bg-white text-neutral-700 border border-neutral-300'
+                : 'border border-neutral-300 bg-white text-neutral-700'
             }`}
           >
             <FileText className="h-4 w-4" />
@@ -316,7 +441,11 @@ export function AdminHostsPage() {
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder={
-              activeTab === 'hosts' ? 'Tìm tên, SĐT, CCCD...' : 'Tìm tiêu đề, tên Host...'
+              activeTab === 'hosts'
+                ? 'Tìm tên, SĐT, CCCD...'
+                : activeTab === 'activities'
+                  ? 'Tìm trải nghiệm, dịch vụ, Host...'
+                  : 'Tìm tiêu đề, tên Host...'
             }
             className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-10 pr-4 text-sm focus:border-rose-500 focus:outline-none"
           />
@@ -351,7 +480,7 @@ export function AdminHostsPage() {
                     <th className="px-4 py-3.5">Họ tên Host</th>
                     <th className="px-4 py-3.5">CCCD / SĐT</th>
                     <th className="px-4 py-3.5">Ngân hàng</th>
-                    <th className="px-4 py-3.5">Phòng / Bài</th>
+                    <th className="px-4 py-3.5">Nội dung đã đăng</th>
                     <th className="px-4 py-3.5">Trạng thái</th>
                     <th className="px-4 py-3.5 text-right">Thao tác</th>
                   </tr>
@@ -366,8 +495,12 @@ export function AdminHostsPage() {
                   ) : (
                     filteredProfiles.map((profile) => {
                       const badge = STATUS_BADGES[profile.status];
+                      const hostRoomCount = roomCountByHost.get(profile.userId)?.size || 0;
                       const hostPostCount = posts.filter(
                         (p) => p.hostUserId === profile.userId,
+                      ).length;
+                      const hostActivityCount = activities.filter(
+                        (a) => a.hostUserId === profile.userId,
                       ).length;
 
                       return (
@@ -388,7 +521,10 @@ export function AdminHostsPage() {
                             <p>{profile.bankAccount}</p>
                           </td>
                           <td className="px-4 py-3 text-xs text-neutral-700">
-                            {profile.roomIds.length} phòng · {hostPostCount} bài
+                            <p className="font-semibold">
+                              {hostRoomCount} phòng · {hostActivityCount} TN/DV
+                            </p>
+                            <p className="text-neutral-500">{hostPostCount} bài viết</p>
                           </td>
                           <td className="px-4 py-3">
                             <span
@@ -400,6 +536,17 @@ export function AdminHostsPage() {
                               {profile.status === 'rejected' && <XCircle className="h-3 w-3" />}
                               {badge.label}
                             </span>
+                            {profile.status === 'rejected' && (() => {
+                              const cooldown = getHostReapplyCooldown(profile);
+                              if (!cooldown) return null;
+                              return (
+                                <p className="mt-1 text-[11px] text-rose-600">
+                                  {cooldown.isBlocked
+                                    ? `ĐK lại sau ${cooldown.remainingText}`
+                                    : 'Đã đủ 2 ngày (có thể ĐK lại)'}
+                                </p>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex items-center justify-end gap-1.5">
@@ -486,6 +633,108 @@ export function AdminHostsPage() {
             </div>
           </div>
         </>
+      ) : activeTab === 'activities' ? (
+        <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-neutral-50 text-xs uppercase text-neutral-500">
+                <tr>
+                  <th className="px-4 py-3.5">Ảnh</th>
+                  <th className="px-4 py-3.5">Tên Trải nghiệm / Dịch vụ</th>
+                  <th className="px-4 py-3.5">Loại &amp; Danh mục</th>
+                  <th className="px-4 py-3.5">Chủ nhà (Host)</th>
+                  <th className="px-4 py-3.5">Giá</th>
+                  <th className="px-4 py-3.5">Trạng thái</th>
+                  <th className="px-4 py-3.5 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100">
+                {filteredActivities.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-neutral-500">
+                      Chưa có trải nghiệm hoặc dịch vụ nào do Host đăng.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredActivities.map((item) => {
+                    const isHidden = item.status === 'hidden';
+                    return (
+                      <tr key={item.id} className="hover:bg-neutral-50/70">
+                        <td className="px-4 py-3">
+                          <ImageWithFallback
+                            src={item.image}
+                            alt={item.title}
+                            className="h-12 w-16 rounded-lg object-cover"
+                          />
+                        </td>
+                        <td className="max-w-xs px-4 py-3">
+                          <p className="truncate font-bold text-neutral-900">{item.title}</p>
+                          <p className="text-xs text-neutral-500">
+                            {item.city} · {item.duration} · Tối đa {item.maxGuests} khách
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 font-bold ${
+                              item.kind === 'experience'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-blue-50 text-blue-700'
+                            }`}
+                          >
+                            {item.kind === 'experience' ? 'Trải nghiệm' : 'Dịch vụ'}
+                          </span>
+                          <p className="mt-1 text-neutral-600">{item.category}</p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold text-neutral-700">
+                          {item.hostName}
+                          {item.hostUserId ? ` (#${item.hostUserId})` : ''}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-bold text-neutral-900">
+                          {formatPrice(item.priceUsd, currency)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              isHidden
+                                ? 'bg-neutral-100 text-neutral-600'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {isHidden ? 'Đã ẩn' : 'Đang hiển thị'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActivity(item)}
+                              title={isHidden ? 'Hiển thị lại' : 'Ẩn tạm thời'}
+                              className="rounded-lg p-1.5 text-neutral-600 hover:bg-neutral-100"
+                            >
+                              {isHidden ? (
+                                <Eye className="h-4 w-4" />
+                              ) : (
+                                <EyeOff className="h-4 w-4" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteActivity(item)}
+                              title="Xóa trải nghiệm/dịch vụ"
+                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
           <div className="overflow-x-auto">
@@ -574,7 +823,7 @@ export function AdminHostsPage() {
       {/* Host Detail Modal */}
       {detailTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-bold">Chi tiết hồ sơ Host #{detailTarget.userId}</h3>
               <button type="button" onClick={() => setDetailTarget(null)}>
@@ -595,23 +844,69 @@ export function AdminHostsPage() {
                 <strong>CCCD/CMND:</strong> {detailTarget.identityNumber}
               </p>
               <p>
-                <strong>Thành phố & Loại nhà:</strong> {detailTarget.city} ·{' '}
-                {PROPERTY_TYPE_LABELS[detailTarget.propertyType]}
+                <strong>Thành phố &amp; Loại nhà:</strong> {detailTarget.city} ·{' '}
+                {detailTarget.propertyCategory || PROPERTY_TYPE_LABELS[detailTarget.propertyType]}
+                {detailTarget.roomAccessType
+                  ? ` (${ROOM_ACCESS_LABELS[detailTarget.roomAccessType]})`
+                  : ''}
               </p>
+              {detailTarget.addressDetail?.fullAddress && (
+                <p>
+                  <strong>Địa chỉ xác nhận:</strong> {detailTarget.addressDetail.fullAddress} (
+                  {detailTarget.exactLocationOnMap ? 'Vị trí chính xác' : 'Vị trí gần đúng'})
+                </p>
+              )}
+              {typeof detailTarget.bedroomLock === 'boolean' && (
+                <p>
+                  <strong>Ổ khóa phòng ngủ:</strong>{' '}
+                  {detailTarget.bedroomLock ? 'Có ổ khóa riêng' : 'Không khóa riêng'}
+                </p>
+              )}
               <p>
                 <strong>Tài khoản ngân hàng:</strong> {detailTarget.bankName} —{' '}
                 {detailTarget.bankAccount}
               </p>
+              <div className="pt-1">
+                <HostVietQrPreview
+                  compact
+                  bankName={detailTarget.bankName}
+                  bankAccount={detailTarget.bankAccount}
+                  accountHolder={detailTarget.fullName}
+                  title="Mã VietQR của Host"
+                />
+              </div>
               <p>
                 <strong>Giới thiệu:</strong> {detailTarget.bio || 'Không có'}
               </p>
               <p>
+                <strong>Thống kê đăng tải:</strong>{' '}
+                {roomCountByHost.get(detailTarget.userId)?.size || 0} phòng ·{' '}
+                {activities.filter((a) => a.hostUserId === detailTarget.userId).length} trải
+                nghiệm/dịch vụ ·{' '}
+                {posts.filter((p) => p.hostUserId === detailTarget.userId).length} bài viết
+              </p>
+              <p>
                 <strong>Ngày đăng ký:</strong> {formatDateDisplay(detailTarget.registeredAt)}
               </p>
-              {detailTarget.rejectionReason && (
-                <p className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">
-                  <strong>Lý do khóa/từ chối:</strong> {detailTarget.rejectionReason}
-                </p>
+              {(detailTarget.rejectionReason || detailTarget.status === 'rejected') && (
+                <div className="space-y-1 rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700">
+                  <p>
+                    <strong>Lý do khóa/từ chối:</strong>{' '}
+                    {detailTarget.rejectionReason || 'Chưa đạt điều kiện phê duyệt'}
+                  </p>
+                  {detailTarget.status === 'rejected' && (() => {
+                    const cooldown = getHostReapplyCooldown(detailTarget);
+                    if (!cooldown) return null;
+                    return (
+                      <p>
+                        <strong>Thời hạn chờ 2 ngày:</strong>{' '}
+                        {cooldown.isBlocked
+                          ? `Còn ${cooldown.remainingText} (mở lại ${formatDateTimeDisplay(cooldown.canReapplyAt)})`
+                          : 'Đã đủ 2 ngày — Host có thể gửi lại hồ sơ'}
+                      </p>
+                    );
+                  })()}
+                </div>
               )}
             </div>
           </div>
@@ -621,7 +916,7 @@ export function AdminHostsPage() {
       {/* Edit Host Modal */}
       {editTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-bold">Cập nhật hồ sơ Host #{editTarget.userId}</h3>
               <button type="button" onClick={() => setEditTarget(null)}>
@@ -661,7 +956,7 @@ export function AdminHostsPage() {
                   onChange={(e) => setEditForm((f) => ({ ...f, bankName: e.target.value }))}
                   className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
                 >
-                  {BANKS.map((b) => (
+                  {VIETQR_BANK_OPTIONS.map((b) => (
                     <option key={b} value={b}>
                       {b}
                     </option>
@@ -672,10 +967,21 @@ export function AdminHostsPage() {
                   required
                   placeholder="Số tài khoản"
                   value={editForm.bankAccount}
-                  onChange={(e) => setEditForm((f) => ({ ...f, bankAccount: e.target.value }))}
-                  className="w-full rounded-xl border border-neutral-300 px-3.5 py-2 text-sm"
+                  onChange={(e) =>
+                    setEditForm((f) => ({
+                      ...f,
+                      bankAccount: sanitizeBankAccountInput(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded-xl border border-neutral-300 px-3.5 py-2 font-mono text-sm"
                 />
               </div>
+              <HostVietQrPreview
+                compact
+                bankName={editForm.bankName}
+                bankAccount={editForm.bankAccount}
+                accountHolder={editForm.fullName}
+              />
               <select
                 value={editForm.propertyType}
                 onChange={(e) =>
@@ -728,6 +1034,12 @@ export function AdminHostsPage() {
             <p className="mb-3 text-xs text-neutral-600">
               Nhập lý do áp dụng cho <strong>{actionTarget.profile.fullName}</strong>:
             </p>
+            {actionTarget.action === 'rejected' && (
+              <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Lưu ý: Sau khi bị từ chối, tài khoản này phải chờ đủ <strong>2 ngày</strong> mới
+                được phép đăng ký làm Host lại.
+              </p>
+            )}
             <textarea
               rows={3}
               value={actionReason}
@@ -819,7 +1131,7 @@ export function AdminHostsPage() {
                   onChange={(e) => setNewHostForm((f) => ({ ...f, bankName: e.target.value }))}
                   className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
                 >
-                  {BANKS.map((b) => (
+                  {VIETQR_BANK_OPTIONS.map((b) => (
                     <option key={b} value={b}>
                       {b}
                     </option>
@@ -830,10 +1142,21 @@ export function AdminHostsPage() {
                   required
                   placeholder="Số tài khoản *"
                   value={newHostForm.bankAccount}
-                  onChange={(e) => setNewHostForm((f) => ({ ...f, bankAccount: e.target.value }))}
-                  className="w-full rounded-xl border border-neutral-300 px-3.5 py-2 text-sm"
+                  onChange={(e) =>
+                    setNewHostForm((f) => ({
+                      ...f,
+                      bankAccount: sanitizeBankAccountInput(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded-xl border border-neutral-300 px-3.5 py-2 font-mono text-sm"
                 />
               </div>
+              <HostVietQrPreview
+                compact
+                bankName={newHostForm.bankName}
+                bankAccount={newHostForm.bankAccount}
+                accountHolder={newHostForm.fullName}
+              />
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="text"

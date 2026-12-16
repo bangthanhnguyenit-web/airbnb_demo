@@ -14,6 +14,7 @@ import {
 import toast from 'react-hot-toast';
 import { locationApi } from '../../apis/locationApi';
 import { roomApi } from '../../apis/roomApi';
+import { CurrencyPriceInput } from '../../components/common/CurrencyPriceInput';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback';
 import { PaginationBar } from '../../components/common/PaginationBar';
 import { useAppSelector } from '../../hooks/useAppSelector';
@@ -415,21 +416,14 @@ export function AdminRoomsPage() {
                   </select>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Giá tiền ($ / đêm)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={formState.giaTien}
-                    onChange={(e) =>
-                      setFormState((f) => ({ ...f, giaTien: Number(e.target.value) }))
-                    }
-                    className="w-full rounded-xl border border-neutral-300 px-3.5 py-2 text-sm"
-                  />
-                </div>
+                <CurrencyPriceInput
+                  label="Giá tiền"
+                  unitSuffix="/ đêm"
+                  valueUsd={formState.giaTien}
+                  minUsd={1}
+                  required
+                  onChangeUsd={(nextUsd) => setFormState((f) => ({ ...f, giaTien: nextUsd }))}
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

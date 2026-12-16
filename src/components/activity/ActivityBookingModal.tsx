@@ -16,9 +16,12 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
 import { useAppSelector } from '../../hooks/useAppSelector';
 import type { ActivityItem } from '../../types/activity';
+import { BOOKING_TAX_RATE, calculateCashDepositUsd } from '../../utils/bookingPrice';
 import { formatPrice } from '../../utils/format';
 import { storage } from '../../utils/storage';
+import { CurrencySwitch } from '../common/CurrencySwitch';
 import { ImageWithFallback } from '../common/ImageWithFallback';
+import { VietQrPaymentBox } from '../room/VietQrPaymentBox';
 
 interface ActivityBookingModalProps {
   item: ActivityItem | null;
@@ -29,8 +32,9 @@ const TIME_SLOTS = ['08:30', '10:30', '14:00', '17:30', '19:30'];
 
 const PAYMENT_OPTIONS = [
   { id: 'card', label: 'Thẻ Visa / Mastercard' },
+  { id: 'bank', label: 'Chuyển khoản VietQR' },
   { id: 'momo', label: 'Ví điện tử MoMo' },
-  { id: 'cash', label: 'Thanh toán trực tiếp' },
+  { id: 'cash', label: 'Thanh toán trực tiếp (cọc 10% giữ chỗ)' },
 ];
 
 export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProps) {
@@ -44,13 +48,19 @@ export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProp
   const [guests, setGuests] = useState(2);
   const [selectedPkgId, setSelectedPkgId] = useState(item?.packages?.[0]?.id || '');
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_OPTIONS[0].label);
+  const [vietQrConfirmed, setVietQrConfirmed] = useState(false);
 
   if (!item) return null;
 
   const activePackage =
     item.packages?.find((p) => p.id === selectedPkgId) || item.packages?.[0];
   const unitPriceUsd = activePackage ? activePackage.priceUsd : item.priceUsd;
-  const totalUsd = item.kind === 'experience' ? unitPriceUsd * guests : unitPriceUsd;
+  const subtotalUsd = item.kind === 'experience' ? unitPriceUsd * guests : unitPriceUsd;
+  const taxUsd = Math.round(subtotalUsd * BOOKING_TAX_RATE);
+  const totalUsd = subtotalUsd + taxUsd;
+  const isVietQr = paymentMethod === PAYMENT_OPTIONS[1].label;
+  const isCashDeposit = paymentMethod === PAYMENT_OPTIONS[3].label;
+  const depositUsd = isCashDeposit ? calculateCashDepositUsd(totalUsd) : totalUsd;
 
   const handleBook = (e: FormEvent) => {
     e.preventDefault();
@@ -58,6 +68,11 @@ export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProp
     if (!user) {
       toast('Vui lòng đăng nhập để đặt lịch');
       navigate(ROUTES.LOGIN, { state: { from: location.pathname } });
+      return;
+    }
+
+    if ((isVietQr || isCashDeposit) && !vietQrConfirmed) {
+      toast.error('Vui lòng xác nhận đã chuyển khoản qua VietQR trước khi đặt lịch');
       return;
     }
 
@@ -168,13 +183,16 @@ export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProp
             onSubmit={handleBook}
             className="space-y-4 rounded-2xl border border-neutral-200 bg-neutral-50/60 p-5 md:col-span-5"
           >
-            <div>
-              <span className="text-2xl font-extrabold text-neutral-950">
-                {formatPrice(unitPriceUsd, currency)}
-              </span>
-              <span className="text-xs text-neutral-500">
-                {item.kind === 'experience' ? ' / khách' : ' / gói dịch vụ'}
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-2xl font-extrabold text-neutral-950">
+                  {formatPrice(unitPriceUsd, currency)}
+                </span>
+                <span className="text-xs text-neutral-500">
+                  {item.kind === 'experience' ? ' / khách' : ' / gói dịch vụ'}
+                </span>
+              </div>
+              <CurrencySwitch compact />
             </div>
 
             {item.packages && item.packages.length > 0 && (
@@ -265,7 +283,10 @@ export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProp
               </label>
               <select
                 value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
+                onChange={(e) => {
+                  setPaymentMethod(e.target.value);
+                  setVietQrConfirmed(false);
+                }}
                 className="w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-xs"
               >
                 {PAYMENT_OPTIONS.map((opt) => (
@@ -276,9 +297,50 @@ export function ActivityBookingModal({ item, onClose }: ActivityBookingModalProp
               </select>
             </div>
 
-            <div className="flex items-center justify-between border-t border-neutral-200 pt-3 text-sm font-extrabold text-neutral-950">
-              <span>Tổng thanh toán</span>
-              <span>{formatPrice(totalUsd, currency)}</span>
+            {(isVietQr || isCashDeposit) && (
+              <VietQrPaymentBox
+                amountUsd={depositUsd}
+                transferContent={`${isCashDeposit ? 'COC10' : 'AIRBNB'} ${item.id.toUpperCase()} U${user?.id || 0}`}
+                title={isCashDeposit ? 'Cọc 10% giữ chỗ qua VietQR' : 'Thanh toán qua VietQR'}
+                description={
+                  isCashDeposit
+                    ? `Quét mã để cọc trước ${formatPrice(depositUsd, currency)} (10%).`
+                    : `Quét mã để thanh toán ${formatPrice(totalUsd, currency)}.`
+                }
+                confirmed={vietQrConfirmed}
+                confirmLabel="Đã chuyển khoản VietQR"
+                badgeText={isCashDeposit ? 'CỌC 10%' : 'VIETQR'}
+                tone={isCashDeposit ? 'amber' : 'neutral'}
+                stacked
+                onToggleConfirmed={setVietQrConfirmed}
+              />
+            )}
+
+            <div className="space-y-1.5 border-t border-neutral-200 pt-3 text-xs text-neutral-600">
+              <div className="flex items-center justify-between">
+                <span>Tạm tính</span>
+                <span>{formatPrice(subtotalUsd, currency)}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Thuế (8%)</span>
+                <span>{formatPrice(taxUsd, currency)}</span>
+              </div>
+              <div className="flex items-center justify-between pt-1 text-sm font-extrabold text-neutral-950">
+                <span>Tổng thanh toán</span>
+                <span>{formatPrice(totalUsd, currency)}</span>
+              </div>
+              {isCashDeposit && (
+                <div className="mt-2 space-y-1 rounded-xl bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  <div className="flex items-center justify-between font-bold">
+                    <span>Cọc trước giữ chỗ (10%)</span>
+                    <span>{formatPrice(depositUsd, currency)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-amber-800">
+                    <span>Trả trực tiếp còn lại (90%)</span>
+                    <span>{formatPrice(Math.max(0, totalUsd - depositUsd), currency)}</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <button

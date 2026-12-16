@@ -1,14 +1,25 @@
 import { ENV_CYBERSOFT_TOKEN, STORAGE_KEYS } from '../constants/apiConfig';
 import type {
   ActivityBooking,
+  ActivityItem,
+  GoogleAccountHint,
   HostApprovalStatus,
   HostPost,
   HostProfile,
+  RoomExtraMeta,
   RoomOwnerInfo,
 } from '../types/activity';
-import type { PaymentReceipt } from '../types/booking';
+import type { BookingApprovalStatus, PaymentReceipt } from '../types/booking';
 import type { RoomItem } from '../types/room';
 import type { User } from '../types/user';
+
+export const HOST_PROFILES_CHANGED_EVENT = 'airbnb:host-profiles-changed';
+
+const notifyHostProfilesChanged = (): void => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(HOST_PROFILES_CHANGED_EVENT));
+  }
+};
 
 const safeParseJson = <T>(raw: string | null, fallback: T): T => {
   if (!raw) return fallback;
@@ -64,6 +75,22 @@ export const storage = {
     existing[receipt.bookingId] = receipt;
     localStorage.setItem(STORAGE_KEYS.PAYMENT_RECEIPTS, JSON.stringify(existing));
   },
+  getBookingStatuses(): Record<number, BookingApprovalStatus> {
+    return safeParseJson<Record<number, BookingApprovalStatus>>(
+      localStorage.getItem(STORAGE_KEYS.BOOKING_STATUSES),
+      {},
+    );
+  },
+  setBookingStatus(bookingId: number, status: BookingApprovalStatus): void {
+    const existing = this.getBookingStatuses();
+    existing[bookingId] = status;
+    localStorage.setItem(STORAGE_KEYS.BOOKING_STATUSES, JSON.stringify(existing));
+  },
+  removeBookingStatus(bookingId: number): void {
+    const existing = this.getBookingStatuses();
+    delete existing[bookingId];
+    localStorage.setItem(STORAGE_KEYS.BOOKING_STATUSES, JSON.stringify(existing));
+  },
   getHostProfile(userId?: number): HostProfile | null {
     if (!userId) return null;
     const all = safeParseJson<Record<number, HostProfile>>(
@@ -96,6 +123,7 @@ export const storage = {
     );
     all[profile.userId] = profile;
     localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(all));
+    notifyHostProfilesChanged();
   },
   updateHostStatus(
     userId: number,
@@ -117,6 +145,7 @@ export const storage = {
     };
     all[userId] = updated;
     localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(all));
+    notifyHostProfilesChanged();
     return updated;
   },
   removeHostProfile(userId: number): void {
@@ -126,6 +155,7 @@ export const storage = {
     );
     delete all[userId];
     localStorage.setItem(STORAGE_KEYS.HOST_PROFILES, JSON.stringify(all));
+    notifyHostProfilesChanged();
   },
   getHostPosts(): HostPost[] {
     return safeParseJson<HostPost[]>(
@@ -148,6 +178,35 @@ export const storage = {
     localStorage.setItem(
       STORAGE_KEYS.HOST_POSTS,
       JSON.stringify(all.filter((p) => p.id !== postId)),
+    );
+  },
+  getHostActivities(): ActivityItem[] {
+    return safeParseJson<ActivityItem[]>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ACTIVITIES),
+      [],
+    );
+  },
+  saveHostActivity(activity: ActivityItem): void {
+    const all = safeParseJson<ActivityItem[]>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ACTIVITIES),
+      [],
+    );
+    const index = all.findIndex((item) => item.id === activity.id);
+    if (index >= 0) {
+      all[index] = activity;
+    } else {
+      all.unshift(activity);
+    }
+    localStorage.setItem(STORAGE_KEYS.HOST_ACTIVITIES, JSON.stringify(all));
+  },
+  deleteHostActivity(activityId: string): void {
+    const all = safeParseJson<ActivityItem[]>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ACTIVITIES),
+      [],
+    );
+    localStorage.setItem(
+      STORAGE_KEYS.HOST_ACTIVITIES,
+      JSON.stringify(all.filter((item) => item.id !== activityId)),
     );
   },
   getLocalHostRooms(): RoomItem[] {
@@ -256,6 +315,58 @@ export const storage = {
       STORAGE_KEYS.ACTIVITY_BOOKINGS,
       JSON.stringify(all.filter((item) => item.id !== bookingId)),
     );
+  },
+  getGoogleAccounts(): GoogleAccountHint[] {
+    return safeParseJson<GoogleAccountHint[]>(
+      localStorage.getItem(STORAGE_KEYS.GOOGLE_ACCOUNTS),
+      [],
+    );
+  },
+  saveGoogleAccount(account: GoogleAccountHint): void {
+    const all = this.getGoogleAccounts().filter(
+      (item) => item.email.toLowerCase() !== account.email.toLowerCase(),
+    );
+    all.unshift(account);
+    localStorage.setItem(STORAGE_KEYS.GOOGLE_ACCOUNTS, JSON.stringify(all.slice(0, 5)));
+  },
+  getRoomExtraMeta(roomId: number): RoomExtraMeta | null {
+    const all = safeParseJson<Record<number, RoomExtraMeta>>(
+      localStorage.getItem(STORAGE_KEYS.ROOM_EXTRA_META),
+      {},
+    );
+    return all[roomId] || null;
+  },
+  saveRoomExtraMeta(meta: RoomExtraMeta): void {
+    const all = safeParseJson<Record<number, RoomExtraMeta>>(
+      localStorage.getItem(STORAGE_KEYS.ROOM_EXTRA_META),
+      {},
+    );
+    all[meta.roomId] = meta;
+    localStorage.setItem(STORAGE_KEYS.ROOM_EXTRA_META, JSON.stringify(all));
+  },
+  getHostOnboardingDraft<T>(userId?: number): T | null {
+    if (!userId) return null;
+    const all = safeParseJson<Record<number, T>>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ONBOARDING_DRAFTS),
+      {},
+    );
+    return all[userId] || null;
+  },
+  saveHostOnboardingDraft<T>(userId: number, draft: T): void {
+    const all = safeParseJson<Record<number, T>>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ONBOARDING_DRAFTS),
+      {},
+    );
+    all[userId] = draft;
+    localStorage.setItem(STORAGE_KEYS.HOST_ONBOARDING_DRAFTS, JSON.stringify(all));
+  },
+  clearHostOnboardingDraft(userId: number): void {
+    const all = safeParseJson<Record<number, unknown>>(
+      localStorage.getItem(STORAGE_KEYS.HOST_ONBOARDING_DRAFTS),
+      {},
+    );
+    delete all[userId];
+    localStorage.setItem(STORAGE_KEYS.HOST_ONBOARDING_DRAFTS, JSON.stringify(all));
   },
 };
 

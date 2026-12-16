@@ -27,7 +27,7 @@ import { ROUTES } from '../constants/routes';
 import type { HostPost } from '../types/activity';
 import type { LocationItem } from '../types/location';
 import type { RoomItem } from '../types/room';
-import { formatDateDisplay } from '../utils/format';
+import { formatDateDisplay, formatLocationSubtitle } from '../utils/format';
 import { storage } from '../utils/storage';
 
 interface CategoryFilter {
@@ -356,7 +356,7 @@ export function HomePage() {
                       {loc.tenViTri}
                     </h3>
                     <p className="truncate text-[12px] text-neutral-500">
-                      {loc.tinhThanh}, {loc.quocGia}
+                      {formatLocationSubtitle(loc.tinhThanh, loc.quocGia)}
                     </p>
                   </Link>
                 ))}

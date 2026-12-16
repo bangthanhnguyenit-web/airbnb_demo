@@ -8,7 +8,11 @@ import { userApi } from '../../apis/userApi';
 import { ROUTES } from '../../constants/routes';
 import type { BookingItem } from '../../types/booking';
 import { formatDateDisplay } from '../../utils/format';
-import { storage } from '../../utils/storage';
+import {
+  parseHostStatusFromRole,
+  syncAllHostProfilesFromServer,
+} from '../../utils/hostSync';
+import { HOST_PROFILES_CHANGED_EVENT, storage } from '../../utils/storage';
 
 export function AdminDashboardPage() {
   const [counts, setCounts] = useState({
@@ -21,8 +25,9 @@ export function AdminDashboardPage() {
   });
   const [recentBookings, setRecentBookings] = useState<BookingItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const allHostProfiles = storage.getAllHostProfiles();
-  const pendingHostsCount = allHostProfiles.filter((p) => p.status === 'pending').length;
+  const [pendingHostsCount, setPendingHostsCount] = useState(
+    () => storage.getAllHostProfiles().filter((p) => p.status === 'pending').length,
+  );
 
   useEffect(() => {
     let active = true;
@@ -30,19 +35,24 @@ export function AdminDashboardPage() {
     const loadStats = async () => {
       try {
         setLoading(true);
-        const [allUsers, locationsPage, roomsPage, bookings] = await Promise.all([
+        const [allUsers, locationsPage, roomsPage, bookings, syncedHosts] = await Promise.all([
           userApi.getAllCached(),
           locationApi.getPaginated({ pageIndex: 1, pageSize: 1 }),
           roomApi.getPaginated({ pageIndex: 1, pageSize: 1, includeHidden: true }),
           bookingApi.getAll(),
+          syncAllHostProfilesFromServer(false),
         ]);
         if (!active) return;
-        const hostIds = new Set(storage.getAllHostProfiles().map((p) => p.userId));
+        const hostIds = new Set(syncedHosts.map((p) => p.userId));
+        setPendingHostsCount(syncedHosts.filter((p) => p.status === 'pending').length);
         const adminCount = allUsers.filter(
           (u) => (u.role || '').toUpperCase() === 'ADMIN',
         ).length;
         const customerCount = allUsers.filter(
-          (u) => (u.role || '').toUpperCase() !== 'ADMIN' && !hostIds.has(u.id),
+          (u) =>
+            (u.role || '').toUpperCase() !== 'ADMIN' &&
+            !hostIds.has(u.id) &&
+            !parseHostStatusFromRole(u.role),
         ).length;
         setCounts({
           customers: customerCount,
@@ -58,9 +68,19 @@ export function AdminDashboardPage() {
       }
     };
 
+    const syncLocalCounts = () => {
+      const list = storage.getAllHostProfiles();
+      setPendingHostsCount(list.filter((p) => p.status === 'pending').length);
+      setCounts((prev) => ({ ...prev, hosts: list.length }));
+    };
+
     void loadStats();
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocalCounts);
+    window.addEventListener('storage', syncLocalCounts);
     return () => {
       active = false;
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocalCounts);
+      window.removeEventListener('storage', syncLocalCounts);
     };
   }, []);
 

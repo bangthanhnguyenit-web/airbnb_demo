@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { LogOut, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
 
 interface LogoutConfirmModalProps {
   open: boolean;
@@ -19,7 +20,7 @@ export function LogoutConfirmModal({ open, onCancel, onConfirm }: LogoutConfirmM
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
       onClick={onCancel}
@@ -64,7 +65,8 @@ export function LogoutConfirmModal({ open, onCancel, onConfirm }: LogoutConfirmM
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

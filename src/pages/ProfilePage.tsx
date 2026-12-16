@@ -30,7 +30,7 @@ import { fetchUserBookings } from '../store/bookingSlice';
 import type { ActivityBooking } from '../types/activity';
 import type { BookingItem, PaymentReceipt } from '../types/booking';
 import type { RoomItem } from '../types/room';
-import { PAYMENT_METHOD_LABELS } from '../utils/bookingPrice';
+import { calculateBookingPrice, PAYMENT_METHOD_LABELS } from '../utils/bookingPrice';
 import {
   calculateNights,
   formatDateDisplay,
@@ -58,6 +58,7 @@ export function ProfilePage() {
     storage.getActivityBookings(user?.id),
   );
   const receiptsMap = useMemo(() => storage.getPaymentReceipts(), []);
+  const bookingStatuses = useMemo(() => storage.getBookingStatuses(), []);
 
   const [editingBooking, setEditingBooking] = useState<BookingItem | null>(null);
   const [bookingForm, setBookingForm] = useState({
@@ -420,6 +421,7 @@ export function ProfilePage() {
                 const nights = calculateNights(booking.ngayDen, booking.ngayDi);
                 const isPast = dayjs(booking.ngayDi).isBefore(dayjs().startOf('day'), 'day');
                 const receipt = receiptsMap[booking.id];
+                const hostApproved = bookingStatuses[booking.id] === 'confirmed';
 
                 return (
                   <div
@@ -450,10 +452,16 @@ export function ProfilePage() {
                             className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                               isPast
                                 ? 'bg-neutral-100 text-neutral-600'
-                                : 'bg-emerald-50 text-emerald-700'
+                                : hostApproved
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-700'
                             }`}
                           >
-                            {isPast ? 'Đã hoàn thành' : `Mã đặt #${booking.id}`}
+                            {isPast
+                              ? 'Đã hoàn thành'
+                              : hostApproved
+                                ? `Host đã xác nhận · #${booking.id}`
+                                : `Chờ Host xác nhận · #${booking.id}`}
                           </span>
                         </div>
                         <p className="mt-1.5 text-sm text-neutral-600">
@@ -465,7 +473,9 @@ export function ProfilePage() {
                           Số khách: {booking.soLuongKhach} khách
                           {room
                             ? ` · Tổng dự kiến ${formatPrice(
-                                receipt?.totalUsd ?? room.giaTien * Math.max(1, nights),
+                                receipt?.totalUsd ??
+                                  calculateBookingPrice(room.giaTien, Math.max(1, nights))
+                                    .totalUsd,
                                 currency,
                               )}`
                             : ''}
@@ -474,7 +484,9 @@ export function ProfilePage() {
                           <p className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
                             <Receipt className="h-3 w-3" />
                             {receipt.paymentMethod === 'cash'
-                              ? 'Thanh toán khi nhận phòng'
+                              ? receipt.paidNowUsd > 0
+                                ? `Đã cọc 10% (${formatPrice(receipt.paidNowUsd, currency)}) · Trả phần còn lại khi nhận phòng`
+                                : 'Thanh toán khi nhận phòng'
                               : receipt.paymentSchedule === 'partial'
                                 ? `Đã cọc 50% · ${PAYMENT_METHOD_LABELS[receipt.paymentMethod]}`
                                 : `Đã thanh toán · ${PAYMENT_METHOD_LABELS[receipt.paymentMethod]}`}

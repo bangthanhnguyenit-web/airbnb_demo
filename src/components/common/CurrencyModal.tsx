@@ -1,4 +1,5 @@
 import { Check, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useAppDispatch } from '../../hooks/useAppDispatch';
 import { useAppSelector } from '../../hooks/useAppSelector';
 import { setCurrency, type CurrencyCode } from '../../store/currencySlice';
@@ -24,7 +25,7 @@ export function CurrencyModal({ open, onClose }: CurrencyModalProps) {
     onClose();
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
       onClick={onClose}
@@ -83,7 +84,8 @@ export function CurrencyModal({ open, onClose }: CurrencyModalProps) {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

@@ -1,38 +1,61 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BedDouble,
+  Bell,
   Building2,
   CalendarCheck2,
+  Check,
+  Clock,
+  Compass,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
   Pencil,
   Plus,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Link } from 'react-router-dom';
 import { bookingApi } from '../apis/bookingApi';
 import { locationApi } from '../apis/locationApi';
 import { roomApi } from '../apis/roomApi';
+import { userApi } from '../apis/userApi';
+import { CurrencyPriceInput } from '../components/common/CurrencyPriceInput';
+import { CurrencySwitch } from '../components/common/CurrencySwitch';
 import { EmptyState } from '../components/common/EmptyState';
 import { ImageWithFallback } from '../components/common/ImageWithFallback';
+import {
+  HostActivitiesSection,
+  HostActivityModal,
+} from '../components/host/HostActivitiesSection';
+import { HostVietQrPreview } from '../components/host/HostVietQrPreview';
 import { ROUTES } from '../constants/routes';
+import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
-import type { HostPost } from '../types/activity';
-import type { BookingItem } from '../types/booking';
+import { updateStoredUser } from '../store/authSlice';
+import type { ActivityItem, ActivityKind, HostPost } from '../types/activity';
+import type { BookingApprovalStatus, BookingItem } from '../types/booking';
 import type { LocationItem } from '../types/location';
 import type { RoomItem, RoomPayload } from '../types/room';
+import type { User } from '../types/user';
 import { AMENITIES_META } from '../utils/amenities';
-import { formatDateDisplay, formatPrice } from '../utils/format';
-import { storage } from '../utils/storage';
+import { formatDateDisplay, formatPrice, getErrorMessage } from '../utils/format';
+import { parseHostStatusFromRole, syncMyHostProfileFromServer } from '../utils/hostSync';
+import { HOST_PROFILES_CHANGED_EVENT, storage } from '../utils/storage';
+import {
+  isValidBankAccount,
+  sanitizeBankAccountInput,
+  VIETQR_BANK_OPTIONS,
+} from '../utils/vietqr';
 
-type HostingTab = 'rooms' | 'posts' | 'bookings';
+type HostingTab = 'rooms' | 'experiences' | 'services' | 'posts' | 'bookings';
 
 const POST_CATEGORIES = [
   'Cẩm nang du lịch',
@@ -64,23 +87,44 @@ const EMPTY_ROOM_FORM: RoomPayload = {
 };
 
 export function HostingDashboardPage() {
+  const dispatch = useAppDispatch();
   const user = useAppSelector((state) => state.auth.user);
   const currency = useAppSelector((state) => state.currency.code);
   const [hostProfile, setHostProfile] = useState(() => storage.getHostProfile(user?.id));
+  const userRef = useRef(user);
+  userRef.current = user;
 
   const [activeTab, setActiveTab] = useState<HostingTab>('rooms');
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [locations, setLocations] = useState<LocationItem[]>([]);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [usersById, setUsersById] = useState<Record<number, User>>({});
+  const [bookingStatuses, setBookingStatuses] = useState<Record<number, BookingApprovalStatus>>(() =>
+    storage.getBookingStatuses(),
+  );
+  const [cancellingBookingId, setCancellingBookingId] = useState<number | null>(null);
   const [posts, setPosts] = useState<HostPost[]>(() =>
     storage.getHostPosts().filter((p) => p.hostUserId === user?.id),
   );
+  const [activities, setActivities] = useState<ActivityItem[]>(() =>
+    storage.getHostActivities().filter((item) => item.hostUserId === user?.id),
+  );
   const [loading, setLoading] = useState(true);
+
+  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [activityModalKind, setActivityModalKind] = useState<ActivityKind>('experience');
+  const [editingActivity, setEditingActivity] = useState<ActivityItem | null>(null);
 
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
   const [roomForm, setRoomForm] = useState<RoomPayload>(EMPTY_ROOM_FORM);
   const [submittingRoom, setSubmittingRoom] = useState(false);
+
+  const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [bankForm, setBankForm] = useState({
+    bankName: hostProfile?.bankName || 'Vietcombank',
+    bankAccount: hostProfile?.bankAccount || '',
+  });
 
   const [postModalOpen, setPostModalOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<HostPost | null>(null);
@@ -95,27 +139,103 @@ export function HostingDashboardPage() {
   });
 
   const isAdmin = user?.role?.toUpperCase() === 'ADMIN';
-  const isHostAuthorized = Boolean(!isAdmin && hostProfile?.status === 'approved');
+  const effectiveStatus = hostProfile?.status || parseHostStatusFromRole(user?.role);
+  const isHostAuthorized = Boolean(!isAdmin && effectiveStatus === 'approved');
+
+  useEffect(() => {
+    const current = userRef.current;
+    if (!current || current.role?.toUpperCase() === 'ADMIN') return;
+
+    const syncHost = () => {
+      const target = userRef.current;
+      if (!target) return;
+      void syncMyHostProfileFromServer(target).then(({ hostProfile: synced, updatedUser }) => {
+        if (synced) setHostProfile(synced);
+        if (updatedUser) dispatch(updateStoredUser(updatedUser));
+      });
+    };
+
+    const syncLocal = () => {
+      setHostProfile(storage.getHostProfile(userRef.current?.id));
+    };
+
+    syncHost();
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocal);
+    window.addEventListener('storage', syncLocal);
+    window.addEventListener('focus', syncHost);
+    return () => {
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, syncLocal);
+      window.removeEventListener('storage', syncLocal);
+      window.removeEventListener('focus', syncHost);
+    };
+  }, [user?.id, dispatch]);
 
   const refreshPosts = useCallback(() => {
     const all = storage.getHostPosts();
     setPosts(all.filter((p) => p.hostUserId === user?.id));
   }, [user?.id]);
 
+  const refreshActivities = useCallback(() => {
+    const all = storage.getHostActivities();
+    setActivities(all.filter((item) => item.hostUserId === user?.id));
+  }, [user?.id]);
+
+  const openBankModal = () => {
+    setBankForm({
+      bankName: hostProfile?.bankName || 'Vietcombank',
+      bankAccount: hostProfile?.bankAccount || '',
+    });
+    setBankModalOpen(true);
+  };
+
+  const handleSaveBankAccount = (e: FormEvent) => {
+    e.preventDefault();
+    if (!hostProfile) return;
+    if (!isValidBankAccount(bankForm.bankAccount)) {
+      toast.error('Vui lòng nhập số tài khoản hợp lệ (6-20 số)');
+      return;
+    }
+    const updated = {
+      ...hostProfile,
+      bankName: bankForm.bankName,
+      bankAccount: sanitizeBankAccountInput(bankForm.bankAccount),
+    };
+    storage.saveHostProfile(updated);
+    setHostProfile(updated);
+    setBankModalOpen(false);
+    toast.success('Đã cập nhật tài khoản nhận tiền & mã VietQR!');
+  };
+
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [allRooms, allLocations, allBookings] = await Promise.all([
+      const [allRooms, allLocations, allBookings, allUsers] = await Promise.all([
         roomApi.getAll(true),
         locationApi.getAll(),
         bookingApi.getAll().catch(() => [] as BookingItem[]),
+        userApi.getAllCached().catch(() => [] as User[]),
       ]);
       setLocations(allLocations);
       if (allLocations.length > 0) {
         setRoomForm((prev) => ({ ...prev, maViTri: allLocations[0].id }));
       }
-      const ownedRooms = hostProfile?.roomIds?.length
-        ? allRooms.filter((r) => hostProfile.roomIds.includes(r.id))
+      const userMap: Record<number, User> = {};
+      allUsers.forEach((u) => {
+        userMap[u.id] = u;
+      });
+      setUsersById(userMap);
+      setBookingStatuses(storage.getBookingStatuses());
+
+      const ownerRoomIds = new Set<number>(hostProfile?.roomIds || []);
+      if (user?.id) {
+        Object.values(storage.getAllRoomOwners()).forEach((owner) => {
+          if (owner.ownerId === user.id) {
+            ownerRoomIds.add(owner.roomId);
+          }
+        });
+      }
+      const ownedRooms = ownerRoomIds.size > 0
+        ? allRooms.filter((r) => ownerRoomIds.has(r.id))
         : [];
       setRooms(ownedRooms);
 
@@ -129,16 +249,30 @@ export function HostingDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [hostProfile?.roomIds]);
+  }, [hostProfile?.roomIds, user?.id]);
+
+  useEffect(() => {
+    setHostProfile(storage.getHostProfile(user?.id));
+  }, [user?.id]);
 
   useEffect(() => {
     refreshPosts();
+    refreshActivities();
     if (isHostAuthorized) {
       void loadData();
     } else {
       setLoading(false);
     }
-  }, [isHostAuthorized, loadData, refreshPosts]);
+  }, [isHostAuthorized, loadData, refreshPosts, refreshActivities]);
+
+  const hostExperiences = useMemo(
+    () => activities.filter((item) => item.kind === 'experience'),
+    [activities],
+  );
+  const hostServices = useMemo(
+    () => activities.filter((item) => item.kind === 'service'),
+    [activities],
+  );
 
   const roomNameMap = useMemo(
     () => new Map(rooms.map((r) => [r.id, r.tenPhong])),
@@ -152,13 +286,13 @@ export function HostingDashboardPage() {
           <EmptyState
             icon={<ShieldAlert className="h-12 w-12 text-[#FF385C]" />}
             title="Admin chỉ thực hiện quản lý & kiểm duyệt"
-            description="Quyền đăng phòng cho thuê và đăng bài viết thuộc về tài khoản Chủ nhà (Host). Tài khoản Admin quản lý danh sách Host và phòng tại Trang Quản trị."
+            description="Quyền đăng nhà cho thuê, trải nghiệm và dịch vụ thuộc về tài khoản Chủ nhà (Host)."
             action={
               <Link
-                to={ROUTES.ADMIN}
+                to={ROUTES.HOME}
                 className="rounded-full bg-neutral-900 px-6 py-3 text-sm font-bold text-white hover:bg-neutral-800"
               >
-                Đi tới Trang Quản trị Admin
+                Về trang chủ
               </Link>
             }
           />
@@ -355,6 +489,63 @@ export function HostingDashboardPage() {
     toast.success('Đã xóa bài viết');
   };
 
+  const openCreateActivity = (kind: ActivityKind) => {
+    setEditingActivity(null);
+    setActivityModalKind(kind);
+    setActivityModalOpen(true);
+  };
+
+  const openEditActivity = (item: ActivityItem) => {
+    setEditingActivity(item);
+    setActivityModalKind(item.kind);
+    setActivityModalOpen(true);
+  };
+
+  const handleToggleActivityStatus = (item: ActivityItem) => {
+    const nextStatus = item.status === 'hidden' ? 'published' : 'hidden';
+    storage.saveHostActivity({ ...item, status: nextStatus });
+    refreshActivities();
+    toast.success(nextStatus === 'published' ? 'Đã hiển thị công khai' : 'Đã ẩn tạm thời');
+  };
+
+  const handleDeleteActivity = (item: ActivityItem) => {
+    const kindLabel = item.kind === 'experience' ? 'trải nghiệm' : 'dịch vụ';
+    if (!window.confirm(`Xóa ${kindLabel} "${item.title}"?`)) return;
+    storage.deleteHostActivity(item.id);
+    refreshActivities();
+    toast.success(`Đã xóa ${kindLabel}`);
+  };
+
+  const handleConfirmBooking = (booking: BookingItem) => {
+    storage.setBookingStatus(booking.id, 'confirmed');
+    setBookingStatuses(storage.getBookingStatuses());
+    toast.success(`Đã xác nhận đơn đặt phòng #${booking.id}`);
+  };
+
+  const handleCancelBooking = async (booking: BookingItem) => {
+    const guestName = usersById[booking.maNguoiDung]?.name || `Khách #${booking.maNguoiDung}`;
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn hủy đơn đặt phòng #${booking.id} của khách "${guestName}"?`,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setCancellingBookingId(booking.id);
+      await bookingApi.remove(booking.id);
+      storage.removeBookingStatus(booking.id);
+      setBookingStatuses(storage.getBookingStatuses());
+      setBookings((prev) => prev.filter((item) => item.id !== booking.id));
+      toast.success(`Đã hủy đơn đặt phòng #${booking.id}`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể hủy đơn đặt phòng'));
+    } finally {
+      setCancellingBookingId(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-8 px-4 py-10 sm:px-8">
       {/* Top Header */}
@@ -367,11 +558,26 @@ export function HostingDashboardPage() {
             Trung tâm Chủ nhà — {hostProfile?.fullName || user?.name}
           </h1>
           <p className="text-sm text-neutral-500">
-            Đăng bài cho thuê chỗ ở, viết cẩm nang chia sẻ và theo dõi lượt đặt phòng
+            Đăng nhà cho thuê, tổ chức trải nghiệm, cung cấp dịch vụ và theo dõi lượt đặt phòng
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <CurrencySwitch />
+          <button
+            type="button"
+            onClick={() => openCreateActivity('experience')}
+            className="inline-flex items-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2.5 text-sm font-bold text-neutral-800 hover:bg-neutral-50"
+          >
+            <Compass className="h-4 w-4 text-amber-600" /> Đăng trải nghiệm
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateActivity('service')}
+            className="inline-flex items-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2.5 text-sm font-bold text-neutral-800 hover:bg-neutral-50"
+          >
+            <Bell className="h-4 w-4 text-emerald-600" /> Đăng dịch vụ
+          </button>
           <button
             type="button"
             onClick={openCreatePost}
@@ -392,19 +598,30 @@ export function HostingDashboardPage() {
       {/* Host Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
-          <p className="text-xs font-semibold text-neutral-500">Phòng đang cho thuê</p>
+          <p className="text-xs font-semibold text-neutral-500">Nhà / Phòng cho thuê</p>
           <p className="mt-2 text-2xl font-extrabold text-neutral-950">{rooms.length}</p>
         </div>
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
-          <p className="text-xs font-semibold text-neutral-500">Bài viết đã đăng</p>
-          <p className="mt-2 text-2xl font-extrabold text-neutral-950">{posts.length}</p>
+          <p className="text-xs font-semibold text-neutral-500">Trải nghiệm &amp; Dịch vụ</p>
+          <p className="mt-2 text-2xl font-extrabold text-neutral-950">{activities.length}</p>
         </div>
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
           <p className="text-xs font-semibold text-neutral-500">Đơn khách đặt</p>
           <p className="mt-2 text-2xl font-extrabold text-neutral-950">{bookings.length}</p>
         </div>
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
-          <p className="text-xs font-semibold text-neutral-500">Tài khoản nhận tiền</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-neutral-500">Tài khoản nhận tiền</p>
+            {hostProfile && (
+              <button
+                type="button"
+                onClick={openBankModal}
+                className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-[#FF385C] transition hover:bg-rose-100"
+              >
+                <QrCode className="h-3 w-3" /> Xem / Đổi QR
+              </button>
+            )}
+          </div>
           <p className="mt-2 flex items-center gap-1.5 truncate text-sm font-bold text-neutral-900">
             <Building2 className="h-4 w-4 shrink-0 text-[#FF385C]" />
             {hostProfile
@@ -418,7 +635,13 @@ export function HostingDashboardPage() {
       <div className="flex flex-wrap gap-2 border-b border-neutral-200 pb-3">
         {[
           { id: 'rooms', label: `Phòng cho thuê (${rooms.length})`, icon: BedDouble },
-          { id: 'posts', label: `Bài viết của Host (${posts.length})`, icon: FileText },
+          {
+            id: 'experiences',
+            label: `Trải nghiệm (${hostExperiences.length})`,
+            icon: Compass,
+          },
+          { id: 'services', label: `Dịch vụ (${hostServices.length})`, icon: Bell },
+          { id: 'posts', label: `Bài viết (${posts.length})`, icon: FileText },
           { id: 'bookings', label: `Lịch khách đặt (${bookings.length})`, icon: CalendarCheck2 },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -515,7 +738,33 @@ export function HostingDashboardPage() {
         </div>
       )}
 
-      {/* Tab 2: Host Articles */}
+      {/* Tab 2: Host Experiences */}
+      {activeTab === 'experiences' && (
+        <HostActivitiesSection
+          kind="experience"
+          items={hostExperiences}
+          currency={currency}
+          onCreate={() => openCreateActivity('experience')}
+          onEdit={openEditActivity}
+          onToggleStatus={handleToggleActivityStatus}
+          onDelete={handleDeleteActivity}
+        />
+      )}
+
+      {/* Tab 3: Host Services */}
+      {activeTab === 'services' && (
+        <HostActivitiesSection
+          kind="service"
+          items={hostServices}
+          currency={currency}
+          onCreate={() => openCreateActivity('service')}
+          onEdit={openEditActivity}
+          onToggleStatus={handleToggleActivityStatus}
+          onDelete={handleDeleteActivity}
+        />
+      )}
+
+      {/* Tab 4: Host Articles */}
       {activeTab === 'posts' && (
         <div>
           {posts.length === 0 ? (
@@ -623,28 +872,85 @@ export function HostingDashboardPage() {
                   <th className="px-4 py-3.5">Nhận phòng</th>
                   <th className="px-4 py-3.5">Trả phòng</th>
                   <th className="px-4 py-3.5">Số khách</th>
+                  <th className="px-4 py-3.5">Trạng thái</th>
+                  <th className="px-4 py-3.5 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {bookings.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-neutral-500">
+                    <td colSpan={8} className="px-4 py-10 text-center text-neutral-500">
                       Chưa có khách nào đặt phòng của bạn.
                     </td>
                   </tr>
                 ) : (
-                  bookings.map((b) => (
-                    <tr key={b.id}>
-                      <td className="px-4 py-3 font-semibold">#{b.id}</td>
-                      <td className="px-4 py-3 font-medium">
-                        {roomNameMap.get(b.maPhong) || `Phòng #${b.maPhong}`}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-600">User #{b.maNguoiDung}</td>
-                      <td className="px-4 py-3">{formatDateDisplay(b.ngayDen)}</td>
-                      <td className="px-4 py-3">{formatDateDisplay(b.ngayDi)}</td>
-                      <td className="px-4 py-3">{b.soLuongKhach} khách</td>
-                    </tr>
-                  ))
+                  bookings.map((b) => {
+                    const guest = usersById[b.maNguoiDung];
+                    const status = bookingStatuses[b.id] || 'pending';
+                    const isConfirmed = status === 'confirmed';
+                    const isCancelling = cancellingBookingId === b.id;
+
+                    return (
+                      <tr key={b.id} className="hover:bg-neutral-50/70">
+                        <td className="px-4 py-3 font-semibold">#{b.id}</td>
+                        <td className="px-4 py-3 font-medium">
+                          {roomNameMap.get(b.maPhong) || `Phòng #${b.maPhong}`}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-neutral-900">
+                            {guest?.name || `Khách #${b.maNguoiDung}`}
+                          </p>
+                          <p className="text-xs text-neutral-500">
+                            {guest?.phone ? `${guest.phone} · ` : ''}#{b.maNguoiDung}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">{formatDateDisplay(b.ngayDen)}</td>
+                        <td className="px-4 py-3">{formatDateDisplay(b.ngayDi)}</td>
+                        <td className="px-4 py-3">{b.soLuongKhach} khách</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              isConfirmed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {isConfirmed ? (
+                              <>
+                                <Check className="h-3 w-3" /> Đã xác nhận
+                              </>
+                            ) : (
+                              <>
+                                <Clock className="h-3 w-3" /> Chờ xác nhận
+                              </>
+                            )}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {!isConfirmed && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmBooking(b)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
+                              >
+                                <Check className="h-3.5 w-3.5" /> Xác nhận
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isCancelling}
+                              onClick={() => void handleCancelBooking(b)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              {isCancelling ? 'Đang hủy...' : 'Hủy đơn'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -696,21 +1002,14 @@ export function HostingDashboardPage() {
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
-                    Giá ($/đêm)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={roomForm.giaTien}
-                    onChange={(e) =>
-                      setRoomForm((r) => ({ ...r, giaTien: Number(e.target.value) }))
-                    }
-                    className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
-                  />
-                </div>
+                <CurrencyPriceInput
+                  label="Giá cho thuê"
+                  unitSuffix="/ đêm"
+                  valueUsd={roomForm.giaTien}
+                  minUsd={1}
+                  required
+                  onChangeUsd={(nextUsd) => setRoomForm((r) => ({ ...r, giaTien: nextUsd }))}
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -930,6 +1229,92 @@ export function HostingDashboardPage() {
                   className="rounded-xl bg-[#FF385C] px-5 py-2 text-sm font-bold text-white hover:bg-[#E31C5F]"
                 >
                   {editingPost ? 'Cập nhật bài' : 'Đăng bài ngay'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <HostActivityModal
+        open={activityModalOpen}
+        kind={activityModalKind}
+        editingItem={editingActivity}
+        hostUserId={user?.id || 0}
+        hostName={hostProfile?.fullName || user?.name || 'Chủ nhà'}
+        defaultCity={hostProfile?.city || 'Hồ Chí Minh'}
+        onClose={() => setActivityModalOpen(false)}
+        onSaved={refreshActivities}
+      />
+
+      {bankModalOpen && hostProfile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-neutral-950">
+                Tài khoản nhận tiền &amp; Mã VietQR
+              </h3>
+              <button type="button" onClick={() => setBankModalOpen(false)}>
+                <X className="h-5 w-5 text-neutral-500" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBankAccount} className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                    Ngân hàng (VietQR)
+                  </label>
+                  <select
+                    value={bankForm.bankName}
+                    onChange={(e) => setBankForm((f) => ({ ...f, bankName: e.target.value }))}
+                    className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm"
+                  >
+                    {VIETQR_BANK_OPTIONS.map((bank) => (
+                      <option key={bank} value={bank}>
+                        {bank}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                    Số tài khoản *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={bankForm.bankAccount}
+                    onChange={(e) =>
+                      setBankForm((f) => ({
+                        ...f,
+                        bankAccount: sanitizeBankAccountInput(e.target.value),
+                      }))
+                    }
+                    placeholder="1029384756"
+                    className="w-full rounded-xl border border-neutral-300 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+              </div>
+
+              <HostVietQrPreview
+                bankName={bankForm.bankName}
+                bankAccount={bankForm.bankAccount}
+                accountHolder={hostProfile.fullName}
+              />
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setBankModalOpen(false)}
+                  className="rounded-xl border border-neutral-300 px-4 py-2 text-sm font-semibold"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#FF385C] px-5 py-2 text-sm font-bold text-white hover:bg-[#E31C5F]"
+                >
+                  Lưu tài khoản
                 </button>
               </div>
             </form>

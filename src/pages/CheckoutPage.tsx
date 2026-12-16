@@ -5,9 +5,11 @@ import {
   ArrowLeft,
   Banknote,
   Building2,
+  CalendarDays,
   Check,
   Copy,
   CreditCard,
+  Home,
   Lock,
   QrCode,
   ShieldCheck,
@@ -18,9 +20,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { bookingApi } from '../apis/bookingApi';
 import { locationApi } from '../apis/locationApi';
 import { roomApi } from '../apis/roomApi';
+import { CurrencySwitch } from '../components/common/CurrencySwitch';
 import { EmptyState } from '../components/common/EmptyState';
 import { ImageWithFallback } from '../components/common/ImageWithFallback';
+import { PolicyModal, type PolicySectionItem } from '../components/common/PolicyModal';
 import { BookingReceiptView } from '../components/room/BookingReceiptView';
+import { VietQrPaymentBox } from '../components/room/VietQrPaymentBox';
 import { ROUTES } from '../constants/routes';
 import { useAppSelector } from '../hooks/useAppSelector';
 import type {
@@ -33,6 +38,7 @@ import type { LocationItem } from '../types/location';
 import type { RoomItem } from '../types/room';
 import {
   calculateBookingPrice,
+  calculateCashDepositUsd,
   findBookingConflicts,
   getPromoInfo,
 } from '../utils/bookingPrice';
@@ -54,6 +60,43 @@ const formatExpiryInput = (raw: string): string => {
   if (digits.length <= 2) return digits;
   return `${digits.slice(0, 2)}/${digits.slice(2)}`;
 };
+
+type CheckoutPolicySectionId = 'rules' | 'cancellation' | 'payment';
+
+const CHECKOUT_POLICY_SECTIONS: PolicySectionItem[] = [
+  {
+    id: 'rules',
+    title: '1. Nội quy nhà & Quy tắc lưu trú',
+    icon: Home,
+    accent: 'bg-rose-50 text-[#FF385C]',
+    items: [
+      'Thời gian nhận phòng tiêu chuẩn từ 14:00 – 22:00; trả phòng trước 12:00 trưa (trừ khi có thỏa thuận khác với Chủ nhà).',
+      'Tuân thủ đúng số lượng khách đã đăng ký, không tổ chức tiệc ồn ào sau 22:00 làm ảnh hưởng khu dân cư.',
+      'Không hút thuốc trong phòng kín, giữ gìn tài sản và báo ngay cho Chủ nhà nếu phát sinh sự cố.',
+    ],
+  },
+  {
+    id: 'cancellation',
+    title: '2. Chính sách hoàn hủy & Bảo vệ AirCover',
+    icon: CalendarDays,
+    accent: 'bg-amber-50 text-amber-600',
+    items: [
+      'Miễn phí hủy 100% trong vòng 48 giờ sau khi đặt phòng (áp dụng khi ngày nhận phòng còn cách ít nhất 7 ngày).',
+      'Sau thời hạn 48 giờ, hoàn lại 50% tiền phòng nếu khách hủy trước ngày nhận phòng tối thiểu 7 ngày.',
+      'Nếu chỗ ở không đúng mô tả hoặc phát sinh vấn đề nghiêm trọng khi nhận phòng, AirCover hỗ trợ hoàn tiền 100% hoặc đổi phòng tương đương.',
+    ],
+  },
+  {
+    id: 'payment',
+    title: '3. Điều khoản thanh toán của Airbnb',
+    icon: ShieldCheck,
+    accent: 'bg-emerald-50 text-emerald-700',
+    items: [
+      'Khách có thể chọn thanh toán toàn bộ 100%, đặt cọc 50%, hoặc chọn Trả khi nhận phòng (cọc 10% để giữ chỗ và thanh toán 90% còn lại khi nhận phòng).',
+      'Mọi giao dịch, hóa đơn và lịch sử thay đổi/hủy đơn được ghi nhận minh bạch tại mục Chuyến đi của bạn trong Hồ sơ cá nhân.',
+    ],
+  },
+];
 
 export function CheckoutPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -94,8 +137,15 @@ export function CheckoutPage() {
   const [arrivalTime, setArrivalTime] = useState('14:00 - 16:00');
   const [noteToHost, setNoteToHost] = useState('');
   const [agreedTerms, setAgreedTerms] = useState(true);
+  const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [policySectionId, setPolicySectionId] = useState<CheckoutPolicySectionId | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+
+  const openPolicyModal = (sectionId: CheckoutPolicySectionId) => {
+    setPolicySectionId(sectionId);
+    setPolicyModalOpen(true);
+  };
   const [completedReceipt, setCompletedReceipt] = useState<PaymentReceipt | null>(null);
 
   useEffect(() => {
@@ -153,7 +203,7 @@ export function CheckoutPage() {
   );
 
   const paidNowUsd = useMemo(() => {
-    if (paymentMethod === 'cash') return 0;
+    if (paymentMethod === 'cash') return calculateCashDepositUsd(price.totalUsd);
     if (paymentSchedule === 'partial') return Math.ceil(price.totalUsd / 2);
     return price.totalUsd;
   }, [paymentMethod, paymentSchedule, price.totalUsd]);
@@ -183,7 +233,8 @@ export function CheckoutPage() {
   };
 
   const handleCopyTransferContent = async () => {
-    const content = `AIRBNB P${roomId} U${user?.id || 0}`;
+    const prefix = paymentMethod === 'cash' ? 'COC10' : 'AIRBNB';
+    const content = `${prefix} P${roomId} U${user?.id || 0}`;
     try {
       await navigator.clipboard.writeText(content);
       toast.success(`Đã sao chép: ${content}`);
@@ -212,6 +263,10 @@ export function CheckoutPage() {
 
     if ((paymentMethod === 'momo' || paymentMethod === 'bank') && !qrConfirmed) {
       return 'Vui lòng xác nhận bạn đã quét mã hoặc hoàn tất chuyển khoản';
+    }
+
+    if (paymentMethod === 'cash' && !qrConfirmed) {
+      return 'Vui lòng xác nhận đã chuyển khoản cọc 10% giữ chỗ trước khi hoàn tất';
     }
 
     return null;
@@ -264,11 +319,12 @@ export function CheckoutPage() {
         nights,
         guests,
         paymentMethod,
-        paymentSchedule: paymentMethod === 'cash' ? 'full' : paymentSchedule,
+        paymentSchedule: paymentMethod === 'cash' ? 'deposit10' : paymentSchedule,
         subtotalUsd: price.subtotalUsd,
         cleaningFeeUsd: price.cleaningFeeUsd,
         serviceFeeUsd: price.serviceFeeUsd,
         discountUsd: price.discountUsd,
+        taxUsd: price.taxUsd,
         totalUsd: price.totalUsd,
         paidNowUsd,
         remainingUsd,
@@ -344,7 +400,8 @@ export function CheckoutPage() {
   }
 
   const today = dayjs().format('YYYY-MM-DD');
-  const transferContent = `AIRBNB P${roomId} U${user?.id || 0}`;
+  const transferPrefix = paymentMethod === 'cash' ? 'COC10' : 'AIRBNB';
+  const transferContent = `${transferPrefix} P${roomId} U${user?.id || 0}`;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
@@ -696,20 +753,14 @@ export function CheckoutPage() {
               </div>
             )}
 
-            {(paymentMethod === 'momo' || paymentMethod === 'bank') && (
+            {paymentMethod === 'momo' && (
               <div className="mt-4 flex flex-col gap-4 rounded-2xl border border-neutral-200 bg-neutral-50 p-5 sm:flex-row sm:items-center">
                 <div className="flex h-32 w-32 shrink-0 flex-col items-center justify-center rounded-2xl border border-neutral-200 bg-white p-2 text-center shadow-xs">
                   <QrCode className="h-20 w-20 text-neutral-900" />
-                  <span className="mt-1 text-[10px] font-bold text-[#FF385C]">
-                    {paymentMethod === 'momo' ? 'MOMO QR' : 'VIETQR'}
-                  </span>
+                  <span className="mt-1 text-[10px] font-bold text-[#FF385C]">MOMO QR</span>
                 </div>
                 <div className="flex-1 space-y-2 text-sm">
-                  <p className="font-bold text-neutral-900">
-                    {paymentMethod === 'momo'
-                      ? 'Quét mã qua ứng dụng MoMo'
-                      : 'Chuyển khoản ngân hàng VietQR 24/7'}
-                  </p>
+                  <p className="font-bold text-neutral-900">Quét mã qua ứng dụng MoMo</p>
                   <p className="text-xs text-neutral-600">
                     Số tiền cần thanh toán:{' '}
                     <strong className="text-neutral-950">
@@ -717,7 +768,7 @@ export function CheckoutPage() {
                     </strong>
                   </p>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded-lg bg-white px-2.5 py-1 font-mono font-semibold text-neutral-800 border border-neutral-200">
+                    <span className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1 font-mono font-semibold text-neutral-800">
                       {transferContent}
                     </span>
                     <button
@@ -735,18 +786,38 @@ export function CheckoutPage() {
                       onChange={(e) => setQrConfirmed(e.target.checked)}
                       className="accent-emerald-600"
                     />
-                    Tôi đã quét mã / hoàn tất chuyển khoản
+                    Tôi đã quét mã / hoàn tất thanh toán MoMo
                   </label>
                 </div>
               </div>
             )}
 
+            {paymentMethod === 'bank' && (
+              <VietQrPaymentBox
+                roomId={room.id}
+                amountUsd={paidNowUsd}
+                transferContent={transferContent}
+                title="Chuyển khoản ngân hàng qua mã VietQR 24/7"
+                description="Mở ứng dụng ngân hàng bất kỳ, quét mã VietQR để tự động điền đúng số tài khoản, số tiền VND và nội dung chuyển khoản."
+                confirmed={qrConfirmed}
+                confirmLabel="Tôi đã quét VietQR / hoàn tất chuyển khoản"
+                onToggleConfirmed={setQrConfirmed}
+              />
+            )}
+
             {paymentMethod === 'cash' && (
-              <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-amber-900">
-                Bạn sẽ giữ chỗ trước trên hệ thống và thanh toán toàn bộ{' '}
-                <strong>{formatPrice(price.totalUsd, currency)}</strong> trực tiếp bằng tiền mặt
-                hoặc chuyển khoản khi nhận phòng.
-              </div>
+              <VietQrPaymentBox
+                roomId={room.id}
+                amountUsd={paidNowUsd}
+                transferContent={transferContent}
+                title="Đặt cọc 10% giữ chỗ qua VietQR — Trả 90% còn lại khi nhận phòng"
+                description={`Quét mã VietQR để chuyển khoản đặt cọc 10% (${formatPrice(paidNowUsd, currency)}). Phần còn lại ${formatPrice(remainingUsd, currency)} thanh toán trực tiếp khi nhận phòng.`}
+                confirmed={qrConfirmed}
+                confirmLabel="Tôi đã chuyển khoản đặt cọc 10% giữ chỗ"
+                badgeText="CỌC 10% VIETQR"
+                tone="amber"
+                onToggleConfirmed={setQrConfirmed}
+              />
             )}
           </section>
 
@@ -789,21 +860,61 @@ export function CheckoutPage() {
             <div className="rounded-2xl bg-neutral-50 p-4 text-xs leading-relaxed text-neutral-600">
               <strong className="text-neutral-900">Chính sách hủy:</strong> Hủy miễn phí trong vòng
               48 giờ sau khi đặt phòng. Sau đó, hoàn 50% tiền phòng nếu hủy trước ngày nhận phòng ít
-              nhất 7 ngày.
+              nhất 7 ngày.{' '}
+              <button
+                type="button"
+                onClick={() => openPolicyModal('cancellation')}
+                className="font-bold text-[#FF385C] underline underline-offset-2 hover:text-[#E31C5F]"
+              >
+                Tìm hiểu thêm
+              </button>
             </div>
 
-            <label className="flex cursor-pointer items-start gap-2.5 text-xs text-neutral-700">
+            <div className="flex items-start gap-2.5 text-xs text-neutral-700">
               <input
+                id="checkout-terms-agree"
                 type="checkbox"
                 checked={agreedTerms}
                 onChange={(e) => setAgreedTerms(e.target.checked)}
-                className="mt-0.5 accent-[#FF385C]"
+                className="mt-0.5 cursor-pointer accent-[#FF385C]"
               />
-              <span>
-                Tôi đồng ý với <strong>Nội quy nhà</strong>, <strong>Chính sách hoàn hủy</strong>{' '}
-                và <strong>Điều khoản thanh toán của Airbnb</strong>.
-              </span>
-            </label>
+              <label htmlFor="checkout-terms-agree" className="cursor-pointer leading-relaxed">
+                Tôi đồng ý với{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openPolicyModal('rules');
+                  }}
+                  className="inline font-bold text-[#FF385C] underline underline-offset-2 hover:text-[#E31C5F]"
+                >
+                  Nội quy nhà
+                </button>
+                ,{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openPolicyModal('cancellation');
+                  }}
+                  className="inline font-bold text-[#FF385C] underline underline-offset-2 hover:text-[#E31C5F]"
+                >
+                  Chính sách hoàn hủy
+                </button>{' '}
+                và{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openPolicyModal('payment');
+                  }}
+                  className="inline font-bold text-[#FF385C] underline underline-offset-2 hover:text-[#E31C5F]"
+                >
+                  Điều khoản thanh toán của Airbnb
+                </button>
+                .
+              </label>
+            </div>
 
             <button
               type="submit"
@@ -814,7 +925,7 @@ export function CheckoutPage() {
               {submitting
                 ? 'Đang xác thực & xử lý thanh toán...'
                 : paymentMethod === 'cash'
-                  ? `Xác nhận giữ phòng (${formatPrice(price.totalUsd, currency)})`
+                  ? `Xác nhận cọc 10% giữ phòng • ${formatPrice(paidNowUsd, currency)}`
                   : `Xác nhận và thanh toán • ${formatPrice(paidNowUsd, currency)}`}
             </button>
           </section>
@@ -851,7 +962,10 @@ export function CheckoutPage() {
             </div>
 
             <div className="space-y-2.5 pt-5 text-sm text-neutral-700">
-              <h4 className="font-bold text-neutral-950">Chi tiết giá</h4>
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-neutral-950">Chi tiết giá</h4>
+                <CurrencySwitch compact />
+              </div>
               <div className="flex justify-between">
                 <span>
                   {formatPrice(room.giaTien, currency)} x {nights} đêm
@@ -878,22 +992,33 @@ export function CheckoutPage() {
                   <span>-{formatPrice(price.promoDiscountUsd, currency)}</span>
                 </div>
               )}
+              <div className="flex justify-between">
+                <span>Thuế (8%)</span>
+                <span>{formatPrice(price.taxUsd, currency)}</span>
+              </div>
 
               <div className="flex justify-between border-t border-neutral-200 pt-3 text-base font-bold text-neutral-950">
-                <span>Tổng cộng ({currency})</span>
+                <span>Tổng cộng (đã gồm thuế · {currency})</span>
                 <span>{formatPrice(price.totalUsd, currency)}</span>
               </div>
 
-              {paymentMethod !== 'cash' && paymentSchedule === 'partial' && (
+              {(paymentMethod === 'cash' || paymentSchedule === 'partial') && (
                 <div className="space-y-1 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900">
                   <div className="flex justify-between font-bold">
                     <span className="flex items-center gap-1">
-                      <Check className="h-3.5 w-3.5" /> Thanh toán hôm nay (50%)
+                      <Check className="h-3.5 w-3.5" />{' '}
+                      {paymentMethod === 'cash'
+                        ? 'Đặt cọc giữ chỗ hôm nay (10%)'
+                        : 'Thanh toán hôm nay (50%)'}
                     </span>
                     <span>{formatPrice(paidNowUsd, currency)}</span>
                   </div>
                   <div className="flex justify-between text-emerald-700">
-                    <span>Còn lại khi nhận phòng</span>
+                    <span>
+                      {paymentMethod === 'cash'
+                        ? 'Còn lại khi nhận phòng (90%)'
+                        : 'Còn lại trước khi nhận phòng'}
+                    </span>
                     <span>{formatPrice(remainingUsd, currency)}</span>
                   </div>
                 </div>
@@ -902,6 +1027,17 @@ export function CheckoutPage() {
           </aside>
         </div>
       </form>
+
+      <PolicyModal
+        open={policyModalOpen}
+        eyebrow="Chính sách đặt phòng Airbnb"
+        title="Nội quy nhà, Chính sách hoàn hủy & Điều khoản thanh toán"
+        sections={CHECKOUT_POLICY_SECTIONS}
+        highlightedSectionId={policySectionId}
+        agreeLabel="Tôi đồng ý và tiếp tục"
+        onClose={() => setPolicyModalOpen(false)}
+        onAgree={() => setAgreedTerms(true)}
+      />
     </div>
   );
 }

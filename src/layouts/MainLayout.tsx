@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { BackToTopButton } from '../components/common/BackToTopButton';
 import { Footer } from '../components/layout/Footer';
 import { Header } from '../components/layout/Header';
 import { ROUTES } from '../constants/routes';
@@ -30,6 +31,7 @@ export function MainLayout() {
         <Outlet />
       </main>
       <Footer />
+      <BackToTopButton />
     </div>
   );
 }

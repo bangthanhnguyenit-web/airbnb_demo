@@ -1,6 +1,12 @@
 import type { BookingItem, PaymentMethod } from '../types/booking';
 import { hasDateOverlap } from './format';
 
+export const BOOKING_TAX_RATE = 0.08;
+export const CASH_DEPOSIT_RATE = 0.1;
+
+export const calculateCashDepositUsd = (totalUsd: number): number =>
+  totalUsd > 0 ? Math.max(1, Math.round(totalUsd * CASH_DEPOSIT_RATE)) : 0;
+
 export interface PriceBreakdown {
   subtotalUsd: number;
   cleaningFeeUsd: number;
@@ -8,6 +14,8 @@ export interface PriceBreakdown {
   longStayDiscountUsd: number;
   promoDiscountUsd: number;
   discountUsd: number;
+  preTaxTotalUsd: number;
+  taxUsd: number;
   totalUsd: number;
 }
 
@@ -34,6 +42,8 @@ export const calculateBookingPrice = (
       longStayDiscountUsd: 0,
       promoDiscountUsd: 0,
       discountUsd: 0,
+      preTaxTotalUsd: 0,
+      taxUsd: 0,
       totalUsd: 0,
     };
   }
@@ -53,7 +63,9 @@ export const calculateBookingPrice = (
   }
 
   const discountUsd = longStayDiscountUsd + promoDiscountUsd;
-  const totalUsd = Math.max(1, subtotalUsd + cleaningFeeUsd + serviceFeeUsd - discountUsd);
+  const preTaxTotalUsd = Math.max(1, subtotalUsd + cleaningFeeUsd + serviceFeeUsd - discountUsd);
+  const taxUsd = Math.round(preTaxTotalUsd * BOOKING_TAX_RATE);
+  const totalUsd = preTaxTotalUsd + taxUsd;
 
   return {
     subtotalUsd,
@@ -62,6 +74,8 @@ export const calculateBookingPrice = (
     longStayDiscountUsd,
     promoDiscountUsd,
     discountUsd,
+    preTaxTotalUsd,
+    taxUsd,
     totalUsd,
   };
 };

@@ -1,11 +1,20 @@
 import { axiosClient } from './axiosClient';
 import type { ApiResponse, PaginatedContent, PaginationParams } from '../types/api';
 import type { LocationItem, LocationPayload } from '../types/location';
+import { isPlaceholderText } from '../utils/format';
+
+const isValidLocation = (loc: LocationItem): boolean =>
+  !isPlaceholderText(loc.tenViTri) && !isPlaceholderText(loc.tinhThanh);
 
 export const locationApi = {
   async getAll(): Promise<LocationItem[]> {
     const { data } = await axiosClient.get<ApiResponse<LocationItem[]>>('/api/vi-tri');
-    return data.content;
+    return (data.content || [])
+      .filter(isValidLocation)
+      .map((loc) => ({
+        ...loc,
+        quocGia: isPlaceholderText(loc.quocGia) ? '' : loc.quocGia.trim(),
+      }));
   },
 
   async getPaginated(params: PaginationParams): Promise<PaginatedContent<LocationItem>> {
