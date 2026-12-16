@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Ban,
+  BedDouble,
   Check,
   Clock,
   Compass,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -19,17 +21,23 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { locationApi } from '../../apis/locationApi';
+import { roomApi } from '../../apis/roomApi';
 import { userApi } from '../../apis/userApi';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback';
 import { HostVietQrPreview } from '../../components/host/HostVietQrPreview';
 import { useAppSelector } from '../../hooks/useAppSelector';
 import { ROOM_ACCESS_LABELS } from '../../constants/hostOnboarding';
+import { ROUTES } from '../../constants/routes';
 import type {
   ActivityItem,
   HostApprovalStatus,
   HostPost,
   HostProfile,
 } from '../../types/activity';
+import type { LocationItem } from '../../types/location';
+import type { RoomItem } from '../../types/room';
 import {
   formatDateDisplay,
   formatDateTimeDisplay,
@@ -82,11 +90,15 @@ const SUSPEND_PRESET_REASONS = [
 
 export function AdminHostsPage() {
   const currency = useAppSelector((state) => state.currency.code);
-  const [activeTab, setActiveTab] = useState<'hosts' | 'activities' | 'posts'>('hosts');
+  const [activeTab, setActiveTab] = useState<'hosts' | 'rooms' | 'activities' | 'posts'>('hosts');
   const [profiles, setProfiles] = useState<HostProfile[]>(() => storage.getAllHostProfiles());
   const [posts, setPosts] = useState<HostPost[]>(() => storage.getHostPosts());
   const [activities, setActivities] = useState<ActivityItem[]>(() => storage.getHostActivities());
   const [roomOwners, setRoomOwners] = useState(() => storage.getAllRoomOwners());
+  const [allRooms, setAllRooms] = useState<RoomItem[]>([]);
+  const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [roomsLoaded, setRoomsLoaded] = useState(false);
+  const [hiddenRoomIds, setHiddenRoomIds] = useState<number[]>(() => storage.getHiddenRoomIds());
 
   const [statusFilter, setStatusFilter] = useState<'all' | HostApprovalStatus>('all');
   const [keyword, setKeyword] = useState('');
@@ -130,50 +142,136 @@ export function AdminHostsPage() {
     setPosts(storage.getHostPosts());
     setActivities(storage.getHostActivities());
     setRoomOwners(storage.getAllRoomOwners());
+    setHiddenRoomIds(storage.getHiddenRoomIds());
+  }, []);
+
+  const loadHostRoomsAndLocations = useCallback(async () => {
+    try {
+      const [fetchedRooms, fetchedLocations] = await Promise.all([
+        roomApi.getAll(true),
+        locationApi.getAll().catch(() => [] as LocationItem[]),
+      ]);
+      setAllRooms(fetchedRooms || []);
+      if (fetchedLocations.length > 0) {
+        setLocations(fetchedLocations);
+      }
+      setRoomsLoaded(true);
+    } catch {
+      const localRooms = storage.getLocalHostRooms();
+      if (localRooms.length > 0) {
+        setAllRooms(localRooms);
+        setRoomsLoaded(true);
+      }
+    }
   }, []);
 
   const syncFromServer = useCallback(
     async (forceRefresh = false) => {
       try {
         setSyncingServer(true);
-        await syncAllHostProfilesFromServer(forceRefresh);
+        await Promise.all([
+          syncAllHostProfilesFromServer(forceRefresh),
+          loadHostRoomsAndLocations(),
+        ]);
         refreshAll();
       } finally {
         setSyncingServer(false);
       }
     },
-    [refreshAll],
+    [loadHostRoomsAndLocations, refreshAll],
   );
 
   useEffect(() => {
     void syncFromServer(true);
+    const handleContentRefresh = () => {
+      refreshAll();
+      void loadHostRoomsAndLocations();
+    };
     const handleFocus = () => {
       void syncFromServer(true);
     };
-    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
-    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, refreshAll);
-    window.addEventListener('storage', refreshAll);
+    window.addEventListener(HOST_PROFILES_CHANGED_EVENT, handleContentRefresh);
+    window.addEventListener(HOST_CONTENT_CHANGED_EVENT, handleContentRefresh);
+    window.addEventListener('storage', handleContentRefresh);
     window.addEventListener('focus', handleFocus);
     return () => {
-      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, refreshAll);
-      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, refreshAll);
-      window.removeEventListener('storage', refreshAll);
+      window.removeEventListener(HOST_PROFILES_CHANGED_EVENT, handleContentRefresh);
+      window.removeEventListener(HOST_CONTENT_CHANGED_EVENT, handleContentRefresh);
+      window.removeEventListener('storage', handleContentRefresh);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [refreshAll, syncFromServer]);
+  }, [loadHostRoomsAndLocations, refreshAll, syncFromServer]);
+
+  const locationMap = useMemo(
+    () => new Map(locations.map((loc) => [loc.id, `${loc.tenViTri}, ${loc.tinhThanh}`])),
+    [locations],
+  );
+
+  const hostRooms = useMemo(() => {
+    const profileById = new Map(profiles.map((p) => [p.userId, p]));
+    const ownerProfileByRoomId = new Map<number, HostProfile>();
+    for (const p of profiles) {
+      for (const rId of p.roomIds) {
+        if (!ownerProfileByRoomId.has(rId)) {
+          ownerProfileByRoomId.set(rId, p);
+        }
+      }
+    }
+
+    return allRooms
+      .map((room) => {
+        const explicitOwner = roomOwners[room.id];
+        const profileByRoom = ownerProfileByRoomId.get(room.id);
+        const isHostRoom =
+          explicitOwner?.ownerRole === 'HOST' || (!explicitOwner && Boolean(profileByRoom));
+        if (!isHostRoom) return null;
+
+        const ownerId = explicitOwner?.ownerId ?? profileByRoom?.userId;
+        const hostProfile = (ownerId ? profileById.get(ownerId) : undefined) || profileByRoom;
+        const ownerName =
+          hostProfile?.fullName || explicitOwner?.ownerName || 'Chủ nhà (Host)';
+
+        return {
+          room,
+          ownerId,
+          ownerName,
+          hostProfile: hostProfile || null,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [allRooms, profiles, roomOwners]);
 
   const roomCountByHost = useMemo(() => {
     const map = new Map<number, Set<number>>();
     for (const profile of profiles) {
-      map.set(profile.userId, new Set(profile.roomIds));
+      map.set(profile.userId, new Set(roomsLoaded ? [] : profile.roomIds));
     }
-    for (const owner of Object.values(roomOwners)) {
-      if (owner.ownerId && map.has(owner.ownerId)) {
-        map.get(owner.ownerId)!.add(owner.roomId);
+    if (roomsLoaded) {
+      for (const item of hostRooms) {
+        if (item.ownerId) {
+          if (!map.has(item.ownerId)) map.set(item.ownerId, new Set());
+          map.get(item.ownerId)!.add(item.room.id);
+        }
+      }
+    } else {
+      for (const owner of Object.values(roomOwners)) {
+        if (owner.ownerId && map.has(owner.ownerId)) {
+          map.get(owner.ownerId)!.add(owner.roomId);
+        }
       }
     }
     return map;
-  }, [profiles, roomOwners]);
+  }, [hostRooms, profiles, roomOwners, roomsLoaded]);
+
+  const filteredHostRooms = useMemo(() => {
+    if (!keyword.trim()) return hostRooms;
+    return hostRooms.filter(({ room, ownerName }) =>
+      matchesVietnameseKeyword(
+        `${room.tenPhong} #${room.id} ${ownerName} ${locationMap.get(room.maViTri) || ''}`,
+        keyword,
+      ),
+    );
+  }, [hostRooms, keyword, locationMap]);
 
   const filteredProfiles = useMemo(() => {
     return profiles.filter((p) => {
@@ -328,6 +426,37 @@ export function AdminHostsPage() {
     toast.success('Đã xóa trải nghiệm/dịch vụ của Host');
   };
 
+  const handleToggleRoomVisibility = (room: RoomItem) => {
+    const nowHidden = storage.toggleRoomHidden(room.id);
+    refreshAll();
+    toast.success(
+      nowHidden
+        ? `Đã ẩn phòng "${room.tenPhong}" khỏi trang công khai`
+        : `Đã hiển thị lại phòng "${room.tenPhong}"`,
+    );
+  };
+
+  const handleDeleteHostRoom = async (room: RoomItem, ownerId?: number) => {
+    if (!window.confirm(`Xóa phòng "${room.tenPhong}" (#${room.id})?`)) return;
+    try {
+      await roomApi.remove(room.id);
+      if (ownerId) {
+        const targetHost = storage.getHostProfile(ownerId);
+        if (targetHost && targetHost.roomIds.includes(room.id)) {
+          storage.saveHostProfile({
+            ...targetHost,
+            roomIds: targetHost.roomIds.filter((id) => id !== room.id),
+          });
+        }
+      }
+      setAllRooms((prev) => prev.filter((item) => item.id !== room.id));
+      refreshAll();
+      toast.success('Đã xóa phòng của Host');
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể xóa phòng'));
+    }
+  };
+
   const handleCreateHost = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -455,6 +584,18 @@ export function AdminHostsPage() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('rooms')}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition ${
+              activeTab === 'rooms'
+                ? 'bg-neutral-900 text-white'
+                : 'border border-neutral-300 bg-white text-neutral-700'
+            }`}
+          >
+            <BedDouble className="h-4 w-4" />
+            Phòng của Host ({hostRooms.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('activities')}
             className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition ${
               activeTab === 'activities'
@@ -475,7 +616,7 @@ export function AdminHostsPage() {
             }`}
           >
             <FileText className="h-4 w-4" />
-            Bài viết của Host ({posts.length})
+            Bài viết Cẩm nang ({posts.length})
           </button>
         </div>
 
@@ -488,9 +629,11 @@ export function AdminHostsPage() {
             placeholder={
               activeTab === 'hosts'
                 ? 'Tìm tên, SĐT, CCCD...'
-                : activeTab === 'activities'
-                  ? 'Tìm trải nghiệm, dịch vụ, Host...'
-                  : 'Tìm tiêu đề, tên Host...'
+                : activeTab === 'rooms'
+                  ? 'Tìm tên phòng, tên Host...'
+                  : activeTab === 'activities'
+                    ? 'Tìm trải nghiệm, dịch vụ, Host...'
+                    : 'Tìm tiêu đề bài viết, tên Host...'
             }
             className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-10 pr-4 text-sm focus:border-rose-500 focus:outline-none"
           />
@@ -674,6 +817,145 @@ export function AdminHostsPage() {
             </div>
           </div>
         </>
+      ) : activeTab === 'rooms' ? (
+        <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50/70 px-4 py-2.5 text-xs text-neutral-600">
+            <span>
+              Hiển thị toàn bộ <strong>Phòng cho thuê</strong> do Host đăng (tại bước ĐK Host hoặc{' '}
+              <code>/hosting</code>).
+            </span>
+            <Link
+              to={ROUTES.ADMIN_ROOMS}
+              className="inline-flex items-center gap-1 font-bold text-[#FF385C] hover:underline"
+            >
+              Mở trang Quản lý phòng <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-neutral-50 text-xs uppercase text-neutral-500">
+                <tr>
+                  <th className="px-4 py-3.5">ID</th>
+                  <th className="px-4 py-3.5">Ảnh</th>
+                  <th className="px-4 py-3.5">Phòng cho thuê</th>
+                  <th className="px-4 py-3.5">Chủ nhà (Host)</th>
+                  <th className="px-4 py-3.5">Giá / đêm</th>
+                  <th className="px-4 py-3.5">Hiển thị</th>
+                  <th className="px-4 py-3.5 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100">
+                {filteredHostRooms.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-neutral-500">
+                      <p className="font-semibold text-neutral-700">
+                        Chưa ghi nhận phòng cho thuê nào của Host trên trình duyệt này.
+                      </p>
+                      <p className="mt-1 text-xs">
+                        Nếu phòng đã được đăng trên server CyberSoft từ máy khác, hãy kiểm tra thêm
+                        tại{' '}
+                        <Link
+                          to={ROUTES.ADMIN_ROOMS}
+                          className="font-bold text-[#FF385C] hover:underline"
+                        >
+                          Quản lý phòng
+                        </Link>
+                        .
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredHostRooms.map(({ room, ownerId, ownerName, hostProfile }) => {
+                    const isHidden = hiddenRoomIds.includes(room.id);
+                    const hostNotApproved = hostProfile && hostProfile.status !== 'approved';
+                    const hostBadge = hostProfile ? STATUS_BADGES[hostProfile.status] : null;
+                    return (
+                      <tr key={room.id} className="hover:bg-neutral-50/70">
+                        <td className="px-4 py-3 font-semibold">#{room.id}</td>
+                        <td className="px-4 py-3">
+                          <ImageWithFallback
+                            src={room.hinhAnh}
+                            alt={room.tenPhong}
+                            className="h-12 w-16 rounded-lg object-cover"
+                          />
+                        </td>
+                        <td className="max-w-xs px-4 py-3">
+                          <p className="truncate font-bold text-neutral-900">{room.tenPhong}</p>
+                          <p className="text-xs text-neutral-500">
+                            {locationMap.get(room.maViTri) || `Khu vực #${room.maViTri}`} ·{' '}
+                            {room.khach} khách
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <p className="font-bold text-neutral-800">
+                            {ownerName}
+                            {ownerId ? ` (#${ownerId})` : ''}
+                          </p>
+                          {hostBadge && (
+                            <span
+                              className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${hostBadge.className}`}
+                            >
+                              {hostBadge.label}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-neutral-900">
+                          {formatPrice(room.giaTien, currency)}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isHidden ? (
+                            <span className="rounded-full bg-neutral-200 px-2.5 py-0.5 text-xs font-bold text-neutral-600">
+                              Đang ẩn
+                            </span>
+                          ) : hostNotApproved ? (
+                            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700">
+                              Chờ duyệt Host
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                              Đang hiển thị
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Link
+                              to={`/room/${room.id}`}
+                              title="Xem trang phòng"
+                              className="rounded-lg p-1.5 text-neutral-600 hover:bg-neutral-100"
+                            >
+                              <ExternalLink className="h-4 w-4" />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRoomVisibility(room)}
+                              title={isHidden ? 'Hiện phòng' : 'Ẩn phòng'}
+                              className="rounded-lg p-1.5 text-neutral-600 hover:bg-neutral-100"
+                            >
+                              {isHidden ? (
+                                <Eye className="h-4 w-4" />
+                              ) : (
+                                <EyeOff className="h-4 w-4" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteHostRoom(room, ownerId)}
+                              title="Xóa phòng"
+                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : activeTab === 'activities' ? (
         <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
           <div className="overflow-x-auto">
@@ -693,7 +975,14 @@ export function AdminHostsPage() {
                 {filteredActivities.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-10 text-center text-neutral-500">
-                      Chưa có trải nghiệm hoặc dịch vụ nào do Host đăng.
+                      <p className="font-semibold text-neutral-700">
+                        Chưa có trải nghiệm hoặc dịch vụ nào do Host đăng.
+                      </p>
+                      <p className="mt-1 text-xs">
+                        Host đã duyệt có thể tạo tại <strong>Trung tâm Chủ nhà (/hosting)</strong>{' '}
+                        → <strong>Đăng trải nghiệm / Đăng dịch vụ</strong> (lưu trên trình duyệt hiện
+                        tại).
+                      </p>
                     </td>
                   </tr>
                 ) : (
@@ -794,7 +1083,31 @@ export function AdminHostsPage() {
                 {filteredPosts.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-10 text-center text-neutral-500">
-                      Chưa có bài viết nào do Host đăng.
+                      <p className="font-semibold text-neutral-700">
+                        Chưa có bài viết Cẩm nang (Blog) nào do Host đăng.
+                      </p>
+                      <p className="mt-1.5 text-xs leading-relaxed text-neutral-500">
+                        • <strong>Phòng cho thuê</strong> của Host nằm ở tab{' '}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('rooms')}
+                          className="font-bold text-[#FF385C] hover:underline"
+                        >
+                          Phòng của Host ({hostRooms.length})
+                        </button>{' '}
+                        hoặc trang{' '}
+                        <Link
+                          to={ROUTES.ADMIN_ROOMS}
+                          className="font-bold text-[#FF385C] hover:underline"
+                        >
+                          Quản lý phòng
+                        </Link>
+                        .
+                        <br />• <strong>Bài viết Cẩm nang</strong> chỉ xuất hiện sau khi Host được
+                        Admin duyệt, vào <strong>Trung tâm Chủ nhà (/hosting)</strong> → bấm{' '}
+                        <strong>Đăng bài viết</strong> (trên cùng trình duyệt do dự án thuần
+                        Front-End lưu ở <code>localStorage</code>).
+                      </p>
                     </td>
                   </tr>
                 ) : (
